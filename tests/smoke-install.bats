@@ -8,7 +8,7 @@ load test_helper
 
 setup() {
   isolate_git
-  unset CODEX_HOME
+  unset CODEX_HOME XDG_DATA_HOME XDG_CONFIG_HOME
   export CLAUDE_CONFIG_DIR="$HOME/.claude"
   "$BATS_TEST_DIRNAME/../install.sh" > "$BATS_TEST_TMPDIR/install.log" 2>&1 || true
   V="$CLAUDE_CONFIG_DIR/skills/vetdd/scripts"
@@ -37,6 +37,7 @@ FAKE
   cat > "$BATS_TEST_TMPDIR/fake/devin" <<'FAKE'
 #!/bin/sh
 if [ "$1" = auth ]; then echo "Logged in (via Devin)."; exit 0; fi
+if [ "$1" = plugins ]; then echo "No plugins installed."; exit 0; fi
 model=""; exp=""; prev=""
 for a in "$@"; do [ "$prev" = --model ] && model="$a"; [ "$prev" = --export ] && exp="$a"; prev="$a"; done
 d="$(mktemp -d)"

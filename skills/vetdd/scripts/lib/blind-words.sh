@@ -5,7 +5,8 @@
 VETDD_FORBIDDEN_WORDS="eval test judge experiment rubric score compare benchmark candidate arena variant baseline"
 # Model and vendor names; a word ending in "-" is a prefix, redacted with the whole name after it
 # (gpt-6.2-sol). swe- names Cognition's SWE models (the default judge, swe-2-1-high, since 2026-12-07),
-# so no part of the name (-1-high) is left to tell the version or the setting.
+# so no part of the name (-1-high) is left to tell the version or the setting. swe- matches only
+# before a digit (a model id): SWE-bench, a product name, is left as written.
 VETDD_MODEL_WORDS="claude opus sonnet haiku fable codex gpt- grok anthropic openai swe-"
 # Words that reveal a candidate's origin or the expected outcome to the judge (principle 6).
 # The judge knows it is judging, so the evaluation words above are not hidden from it.
@@ -67,6 +68,7 @@ vetdd_find_words() {
       off = 0
       while ((p = index(substr(s, off + 1), w)) > 0) {
         p += off; n = p + length(w)
+        if (w == "swe-" && substr(s, n, 1) !~ /[0-9]/) { off = p; continue }
         if (w ~ /-$/) a = ""
         else { a = substr(s, n, 1); if (a == "s") a = substr(s, n + 1, 1) }
         if ((w ~ /^(\/|\\\/)/ || lead(s, p)) && a !~ /[[:alpha:]]/) return 1
@@ -95,6 +97,7 @@ vetdd_redact() {
         p += off; m = p + length(w); n = m
         ok = (w ~ /^(\/|\\\/)/ || lead(low, p))
         if (w ~ /-$/) {
+          if (w == "swe-" && substr(low, m, 1) !~ /[0-9]/) ok = 0
           if (ok) {
             while (substr(s, n, 1) ~ /[A-Za-z0-9_.-]/) n++
             while (n > m && substr(s, n - 1, 1) == ".") n--

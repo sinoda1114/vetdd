@@ -51,6 +51,14 @@ if [ "$1" = --version ]; then
   if [ -f "$d/version" ]; then cat "$d/version"; else echo "devin 3000.16.16 (fake)"; fi
   exit 0
 fi
+if [ "$1" = plugins ] && [ "${2:-}" = list ]; then
+  # The plugin list (a required plugin of the organisation loads whatever read_config_from says):
+  # the file plugins beside the fake overrides the output, plugins_rc the exit code.
+  env > "$d/seen.plugins_env"
+  pwd > "$d/seen.plugins_pwd"
+  if [ -f "$d/plugins" ]; then cat "$d/plugins"; else echo "No plugins installed."; fi
+  exit "$(cat "$d/plugins_rc" 2>/dev/null || echo 0)"
+fi
 if [ "$1" = auth ] && [ "${2:-}" = status ]; then
   env > "$d/seen.auth_env"
   pwd > "$d/seen.auth_pwd"
@@ -122,6 +130,9 @@ case "$mode" in
     printf 'windsurf_api_key = "target-token-0123456789"\napi_server_url = "https://server.example.invalid"\n' > "$XDG_DATA_HOME/devin/credentials.toml" ;;
   credmode)
     ls -A "$XDG_DATA_HOME/.." > "$d/seen.rootls" 2>&1 ;;
+  ancestor)
+    # Something puts a .devin above the copy while devin judges (a shared TMPDIR).
+    mkdir ../../.devin ;;
   markthenok)
     # devin finishes normally just as the watchdog marks a timeout.
     : > "$XDG_DATA_HOME/../timed-out" ;;
@@ -1345,4 +1356,88 @@ b"
   d_perl="$(command -v perl)"; d_path="/bin/echo; touch $BATS_TEST_TMPDIR/pwned"
   d_run_limited 5 "$BATS_TEST_TMPDIR/o" "$BATS_TEST_TMPDIR/e" || true
   [ ! -e "$BATS_TEST_TMPDIR/pwned" ]
+}
+
+@test "r10: an installed plugin (one the organisation requires) keeps devin from judging; codex judges" {
+  printf 'org-required-plugin  1.0.0  (required by your organization)\n' > "$D/plugins"
+  run judge
+  expect_fallback "plugin"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r10: a plugin list that cannot be read (nonzero exit) keeps devin from judging" {
+  printf 'No plugins installed.\n' > "$D/plugins"
+  echo 1 > "$D/plugins_rc"
+  run judge
+  expect_fallback "plugin"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r10: the plugin list runs in the judge's own isolated environment, and no plugins lets devin judge" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+  [ -f "$D/seen.plugins_env" ] || { echo "devin plugins list was not run"; false; }
+  for k in HOME XDG_CONFIG_HOME XDG_DATA_HOME PATH; do
+    [ "$(grep "^$k=" "$D/seen.plugins_env")" = "$(grep "^$k=" "$D/seen.env")" ] || { echo "$k differs"; false; }
+  done
+}
+
+@test "r10: a .devin that appears above devin's copy while it judges discards the verdict and stops the run" {
+  export TMPDIR="$BATS_TEST_TMPDIR/tmpa"
+  mkdir -p "$TMPDIR"
+  echo ancestor > "$D/mode"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+  [ ! -e "$C/seen.args" ]
+}
+
+# On a file system that folds Unicode case (APFS), .agent<U+017F> is .agents.
+folds_long_s() {
+  local t="$BATS_TEST_TMPDIR/fold"
+  mkdir -p "$t/.agentſ" && [ -e "$t/.agents" ]
+}
+
+@test "r10: a candidate's .agentſ (the file system takes it for .agents) stops the run" {
+  folds_long_s || skip "this file system does not fold Unicode case"
+  mkdir -p "$CAND/c1/artifact/.agentſ"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r10: a .windſurf above devin's copy (the file system takes it for .windsurf) keeps devin from starting" {
+  folds_long_s || skip "this file system does not fold Unicode case"
+  export TMPDIR="$BATS_TEST_TMPDIR/tmpf"
+  mkdir -p "$TMPDIR/.windſurf"
+  run judge
+  expect_fallback ".windsurf"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r10: a credential value split over TOML continuation lines is matched as joined" {
+  printf 'windsurf_api_key = """test-key-\\\n    0123456789abcdefghij"""\napi_server_url = "https://server.example.invalid"\n' > "$HOME/.local/share/devin/credentials.toml"
+  printf '"test-key-0123456789abcdefghij"' > "$D/leak"
+  echo rawleak > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+}
+
+@test "r10: a test name with acronyms that the judge input holds is not taken for an encoded secret" {
+  printf 'it("TestHTTPHandlerReturns404WhenJWTTokenIsExpiredV2")\n' > "$CAND/c1/artifact/names.txt"
+  printf 'TestHTTPHandlerReturns404WhenJWTTokenIsExpiredV2' > "$D/leak"
+  echo encoded > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r10: a failed run names where its attempt log is" {
+  echo fail > "$C/mode"
+  run judge --model gpt-6.2-sol
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  local p
+  p="$(printf '%s\n' "$output" | sed -n 's/^judge.sh: the judge log of this attempt is at //p' | head -n 1)"
+  [ -n "$p" ] && [ -f "$p" ] || { echo "$output"; false; }
 }

@@ -115,6 +115,13 @@ san() { "$SCRIPTS/sanitize-candidates.sh" "$@"; }
   [ "$status" -eq 0 ]
 }
 
+@test "r10: a product name that starts with SWE- but is no model id (SWE-bench) is kept" {
+  printf 'scored on SWE-bench Verified; judged by swe-2-1-high\n' > "$SRC/NOTES.md"
+  san --src "$SRC" --label c1 --dest "$DEST"
+  grep -q 'SWE-bench Verified' "$DEST/c1/artifact/NOTES.md" || { cat "$DEST/c1/artifact/NOTES.md"; false; }
+  if grep -qi 'swe-2' "$DEST/c1/artifact/NOTES.md"; then cat "$DEST/c1/artifact/NOTES.md"; false; fi
+}
+
 @test "an invalid label or a missing source is a usage error (exit 2)" {
   run san --src "$SRC" --label ../x --dest "$DEST"
   [ "$status" -eq 2 ]

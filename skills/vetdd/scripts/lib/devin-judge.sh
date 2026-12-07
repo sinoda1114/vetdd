@@ -167,11 +167,11 @@ d_cred_values() {
   [ "${1:-}" != --urls ] || { urls=1; shift; }
   D_URLS=$urls perl -e '
     sub dec { my $x = shift; my %m = (b => "\b", t => "\t", n => "\n", f => "\f", r => "\r", "\"" => "\"", "\\" => "\\");
-      $x =~ s/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([btnfr"\\]))/defined $1 ? chr(hex $1) : defined $2 ? chr(hex $2) : $m{$3}/ge; utf8::encode($x); $x }
+      $x =~ s/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([btnfr"\\])|[ \t]*\r?\n\s*)/defined $1 ? chr(hex $1) : defined $2 ? chr(hex $2) : defined $3 ? $m{$3} : ""/ge; utf8::encode($x); $x }
     for my $f (@ARGV) {
       open(my $h, "<", $f) or next; local $/; my $s = <$h>; next unless defined $s; my @v; our @u;
       # A basic string ("..." and """...""") is taken as written and with its TOML escapes decoded
-      # (\u002d is "-"), as devin reads the value.
+      # (\u002d is "-"; a line-ending backslash in """...""" joins the lines), as devin reads the value.
       $s =~ s{"""\n?(.*?)"""}{push @v, $1, dec($1); " "}gse;
       $s =~ s{\x27\x27\x27\n?(.*?)\x27\x27\x27}{push @v, $1; " "}gse;
       $s =~ s{"((?:\\.|[^"\\\n])*)"}{push @v, $1, dec($1); " "}ge;
@@ -337,11 +337,19 @@ d_has_cred() {
 # judge read outside its copy would be carried past the shape and login checks; judge.sh applies it
 # to the reply, d_log_checked to what goes to the log. Hex (a sha256) has no upper case and passes;
 # "/", "_", and "-" end a run, so a path or an identifier with separators passes too.
-vetdd_encoded_runs() {
+# With <path>... after <file>, a run found as written in one of them (the judge's input: a test name
+# with acronyms such as TestHTTPHandlerReturns404WhenJWTTokenIsExpiredV2 that the evidence quotes) is
+# no secret read outside the copy and is left out. The run itself is never printed.
+vetdd_encoded_runs() (
+  set -o pipefail
+  f="$1"; shift
   perl -ne 'while (/([A-Za-z0-9+]{40,}={0,2})/g) { my $x = $1; my $u = () = $x =~ /[A-Z]/g;
-    print "encoded-run: ", length($x), " characters\n"
-      if $x =~ /[a-z]/ && $x =~ /[0-9]/ && $u >= 0.25 * length($x) }' "$1"
-}
+    print "$x\n" if $x =~ /[a-z]/ && $x =~ /[0-9]/ && $u >= 0.25 * length($x) }' "$f" \
+    | while IFS= read -r r; do
+        [ $# -gt 0 ] && grep -rqF -- "$r" "$@" 2>/dev/null && continue
+        printf 'encoded-run: %s characters\n' "${#r}"
+      done
+)
 
 # The most bytes of devin's output that are read: the same cap as lib/json-extract.sh. The export
 # (every tool output of the run) has a cap of its own, checked before jq parses it.
@@ -361,7 +369,7 @@ d_log_checked() {
     return 1
   fi
   d_hits="$(vetdd_find_secrets judge-reply < "$2" 2>/dev/null)" || d_hits="the secret check could not run"
-  [ -n "$d_hits" ] || d_hits="$(vetdd_encoded_runs "$2" 2>/dev/null)" || d_hits="the encoded-text check could not run"
+  [ -n "$d_hits" ] || d_hits="$(vetdd_encoded_runs "$2" ${jdir:+"$jdir"} 2>/dev/null)" || d_hits="the encoded-text check could not run"
   d_has_cred "$2" || rc=$?
   # lenient (codex's output): no login value to match with is no reason to hold it back; a codex
   # login kept in a keyring has none here.
@@ -384,7 +392,24 @@ d_copy_settings() {
   fi
   if [ -n "$(find "$d_ws" \( -iname .devin -o -iname .cognition -o -iname .windsurf -o -iname .agents \) -print 2>/dev/null | head -n 1)" ]; then
     printf "devin's copy holds a project setting of Devin's (.devin, .cognition, .windsurf, or .agents, in some letter case) that devin could read (hooks could run)"
+    return 0
   fi
+  # find and tr fold ASCII case only; a file system that folds Unicode case (APFS) opens .agentſ
+  # (U+017F) as .agents. Each directory is asked for each name, so the file system decides.
+  if [ -n "$(find "$d_ws" -type d -print0 2>/dev/null | d_fs_names .git .devin .cognition .windsurf .agents)" ]; then
+    printf "devin's copy holds a name the file system opens as .git, .devin, .cognition, .windsurf, or .agents, a setting devin could read (hooks could run)"
+  fi
+}
+
+# d_fs_names <name>...: read directories (NUL-separated) on stdin; print the first <name> that one of
+# them opens (a dangling link counts), or nothing.
+d_fs_names() {
+  local dir n
+  while IFS= read -r -d '' dir; do
+    for n in "$@"; do
+      if [ -e "$dir/$n" ] || [ -L "$dir/$n" ]; then printf '%s\n' "$n"; return 0; fi
+    done
+  done
 }
 
 # d_refuse_workspace: why devin must not start in $d_ws, or nothing. Devin reads project settings and
@@ -409,6 +434,11 @@ d_refuse_workspace() {
         return 0 ;;
       esac
     done
+    n="$(printf '%s\0' "$dir" | d_fs_names .devin .cognition .windsurf .agents)"
+    case "$n" in .devin|.cognition|.windsurf|.agents)
+      printf "a directory above devin's copy holds a name the file system opens as %s, a project setting devin would read (hooks could run), so devin does not start there" "$n"
+      return 0 ;;
+    esac
     [ "$dir" != / ] || break
     dir="$(dirname "$dir")"
   done
@@ -515,6 +545,21 @@ $(d_cred_values "$d_cred")"
     fallback_reason="devin is not logged in (\`devin auth status\` exited $d_rc; its output is in the judge log when it holds nothing secret); run \`devin auth login\`"
     return 1
   fi
+  # A plugin the organisation requires is loaded whatever read_config_from says, and its hooks are
+  # not stopped by the tool permissions: devin judges only when it lists none, asked in the same
+  # private environment the judge runs in.
+  d_rc=0
+  d_run_limited 30 "$d_root/plugins.out" "$d_root/plugins.err" plugins list || d_rc=$?
+  d_check_work
+  if [ -e "$d_root/timed-out" ]; then
+    fallback_reason="\`devin plugins list\` did not answer within 30s, so whether a plugin (whose hooks run outside the judge's permissions) is installed is unknown; devin is not used"; return 1
+  fi
+  if [ "$d_rc" -ne 0 ] || [ "$(cat "$d_root/plugins.out" 2>/dev/null)" != "No plugins installed." ]; then
+    d_log_checked "devin plugins list" "$d_root/plugins.out"
+    d_log_checked "devin plugins list (stderr)" "$d_root/plugins.err"
+    fallback_reason="devin lists a plugin, or \`devin plugins list\` (exit $d_rc) did not answer \"No plugins installed.\"; a plugin's hooks run outside the judge's permissions, so devin is not used (its output is in the judge log when it holds nothing secret)"
+    return 1
+  fi
   # The version that ran, for the record (Devin updates itself; the deny list was measured on 3000.16).
   d_run_limited 20 "$d_root/version.out" "$d_root/version.err" --version || true
   d_cwd=""
@@ -536,6 +581,10 @@ $(d_cred_values "$d_cred")"
   vetdd_devin_manifest "$d_ws" > "$d_root/manifest.after" 2>/dev/null || rm -f "$d_root/manifest.after"
   d_check_work
   chmod -R u+w "$work" 2>/dev/null; d_work_ro=""
+  # The directories above the copy once more: a setting that appeared while devin judged (a shared
+  # TMPDIR) may have been read, and its hooks may have run. Stop rather than fall back.
+  d_why="$(d_refuse_workspace)"
+  [ -z "$d_why" ] || die "after devin ran, $d_why; it appeared while devin judged, so its verdict is not kept and the run is stopped" 3
   if [ -z "$d_mb_sum" ] || [ "$(vetdd_sha256 "$d_root/manifest.before" 2>/dev/null)" != "$d_mb_sum" ]; then
     rm -f "$d_root/manifest.before"
     d_mb_forged=1

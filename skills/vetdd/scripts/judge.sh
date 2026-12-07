@@ -116,6 +116,8 @@ die() {
     msg="the Devin judge ($fallback_from) could not deliver ($fallback_reason), and the Codex fallback ($model) failed too: $msg"
   fi
   printf 'judge.sh: %s\n' "$msg" >&2
+  # A run that stops keeps its attempt log (gitignored, private): say where it is.
+  [ -z "${attempt_dir:-}" ] || [ ! -f "${log:-}" ] || printf 'judge.sh: the judge log of this attempt is at %s\n' "$log" >&2
   exit "$code"
 }
 
@@ -333,7 +335,7 @@ keep_login() {
 # into a directory being removed or into the next run's log. INT and TERM exit through the EXIT trap.
 # Every name the cleanup reads is set here, before the traps: a value from the caller's environment
 # (jdir=...) never names a directory the cleanup changes.
-priv=""; work=""; jdir=""; d_work_ro=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
+priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 # The names the login checks read (vetdd_login_values) too: a caller's exported user_home or d_cred
 # never decides which logins a reply is checked against.
 user_home=""; jhome=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
@@ -614,7 +616,7 @@ fi
 # "_", and "-" end a run, so a long path or identifier with separators passes too. This narrows the
 # limit in README (the judge can read outside its copy); it does not close it: a secret re-encoded
 # otherwise (spaced, reversed, short pieces) still passes. An OS sandbox for devin's reads is not used.
-enc_hits="$(vetdd_encoded_runs "$work/reply.json")" || die "the encoded-text check on the judge's reply failed; nothing was written to $out" 1
+enc_hits="$(vetdd_encoded_runs "$work/reply.json" "$jdir" "$work/prompt.txt")" || die "the encoded-text check on the judge's reply failed; nothing was written to $out" 1
 if [ -n "$enc_hits" ]; then
   printf '%s\n' "$enc_hits" >&2
   held="${final_log%.log}.reply.json"
