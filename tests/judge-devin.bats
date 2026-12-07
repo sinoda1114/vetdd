@@ -47,9 +47,16 @@ setup() {
 # auth (out: not logged in), reply.json (the verdict it prints), model (the model the export names).
 d="$(cd "$(dirname "$0")" && pwd)"
 mode="$(cat "$d/mode" 2>/dev/null || echo ok)"
-[ "$1" != --version ] || { echo "devin 3000.16.16 (fake)"; exit 0; }
+if [ "$1" = --version ]; then
+  if [ -f "$d/version" ]; then cat "$d/version"; else echo "devin 3000.16.16 (fake)"; fi
+  exit 0
+fi
 if [ "$1" = auth ] && [ "${2:-}" = status ]; then
   env > "$d/seen.auth_env"
+  pwd > "$d/seen.auth_pwd"
+  # A devin (or a wrapper) that writes to the codex fallback's input while it answers auth status.
+  [ ! -f "$d/auth_mkdir" ] || mkdir -p "$(cat "$d/auth_mkdir")"
+  [ ! -f "$d/auth_write_glob" ] || for j in $(cat "$d/auth_write_glob"); do chmod u+w "$j" "$j/rubric.md" 2>/dev/null; echo '## 9. planted' >> "$j/rubric.md"; done
   if [ "$(cat "$d/auth" 2>/dev/null)" = out ]; then echo "Not logged in. Run devin auth login"; exit 1; fi
   if [ "$(cat "$d/auth" 2>/dev/null)" = leak ]; then printf 'Not logged in; stale key %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789; exit 1; fi
   echo "Logged in (via Devin)."; exit 0
@@ -162,6 +169,16 @@ if [ "$mode" = bigexport ]; then
     | perl -pe 's/^\{/"{\"pad\":\"" . ("x" x (17 * 1024 * 1024)) . "\","/e' > "$export"
   exit 0
 fi
+if [ "$mode" = leakout ]; then
+  # devin prints a value it read (the file leak) as a line of its output, not in the verdict.
+  printf 'read: %s\n' "$(cat "$d/leak")"
+fi
+if [ "$mode" = strtail ]; then
+  cat "$d/reply.json"; echo 'Note: "example: {}"'; exit 0
+fi
+if [ "$mode" = camel ]; then
+  jq '.disagreements = ["shouldReturn404WhenUserIsNotFoundInRepository and TestHandleRequestReturns404WhenNotFoundAtAll"]' "$d/reply.json"; exit 0
+fi
 if [ "$mode" = credtarget ]; then
   jq '.disagreements = ["read: target-token-0123456789"]' "$d/reply.json"; exit 0
 fi
@@ -229,6 +246,9 @@ cat > /dev/null
 [ "$(cat "$d/mode" 2>/dev/null)" != fail ] || { echo "fake codex: simulated failure" >&2; exit 1; }
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+if [ -f "$d/refresh" ]; then
+  printf '{"tokens":{"access_token":"%s"}}\n' "$(cat "$d/refresh")" > "$CODEX_HOME/auth.json.tmp" && mv -f "$CODEX_HOME/auth.json.tmp" "$CODEX_HOME/auth.json"
+fi
 cp "$d/reply.json" "$out"
 FAKE
   chmod +x "$C/codex"
@@ -416,10 +436,11 @@ expect_fallback() {
   expect_fallback "no JSON object"
 }
 
-@test "fallback: an agent step of devin's export ran another model" {
+@test "fallback: an agent step of devin's export ran another model (the reason is fixed text, not devin's value)" {
   echo mismatch > "$D/mode"
   run judge
-  expect_fallback "swe-1-5"
+  expect_fallback "another model"
+  [[ "$(jq -r '.fallback_reason' "$OUT.meta.json")" != *"swe-1-5"* ]] || { jq . "$OUT.meta.json"; false; }
 }
 
 @test "fallback: devin's export has no agent step" {
@@ -928,10 +949,15 @@ JSONC
 }
 
 @test "r4: no watchdog sleep is left behind after devin's runs" {
+  # Only sleeps that were not there before the run count (another test's fake may leave a sleep 60).
+  local before after p
+  before=" $(pgrep -f '^sleep (987|60)$' | tr '\n' ' ') "
   VETDD_DEVIN_TIMEOUT=987 run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  if pgrep -f '^sleep 987$' >/dev/null; then pkill -f '^sleep 987$'; false; fi
-  if pgrep -f '^sleep 60$' >/dev/null; then pkill -f '^sleep 60$'; false; fi
+  after="$(pgrep -f '^sleep (987|60)$' | tr '\n' ' ')"
+  for p in $after; do
+    case "$before" in *" $p "*) ;; *) kill "$p" 2>/dev/null; echo "left: $p"; false ;; esac
+  done
 }
 
 @test "r4: a refreshed token that adds a key (an expiry) is still written back" {
@@ -949,7 +975,10 @@ JSONC
 
 @test "r5: when the credential check cannot run, devin's output is held back from the log, and d_has_cred says so (2)" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/secret-patterns.sh"; . "$SCRIPTS/lib/devin-judge.sh"
-  d_root="$BATS_TEST_TMPDIR/droot"; mkdir -p "$d_root/cred-values.now"
+  # No login values anywhere (the values live in memory and in the login files): nothing to check with.
+  HOME="$BATS_TEST_TMPDIR/emptyhome"; mkdir -p "$HOME"; unset XDG_DATA_HOME CODEX_HOME
+  d_cred=""; d_cred_init=""; user_home=""; jhome=""; c_cred_init=""
+  d_root="$BATS_TEST_TMPDIR/droot"; mkdir -p "$d_root"
   log="$BATS_TEST_TMPDIR/check.log"; : > "$log"
   printf 'plain output with nothing secret\n' > "$BATS_TEST_TMPDIR/o.txt"
   run d_has_cred "$BATS_TEST_TMPDIR/o.txt"
@@ -1157,4 +1186,94 @@ b"
   run vetdd_devin_manifest "$BATS_TEST_TMPDIR/m"
   [[ "$output" == *"other	"* ]] || { echo "$output"; false; }
   if printf '%s\n' "$output" | grep -q '^b$'; then false; fi
+}
+
+@test "r8: a token codex refreshed during its run (in its private CODEX_HOME) is checked too: a reply quoting it exits 8" {
+  printf 'codex-refreshed-0123456789abcdef' > "$C/refresh"
+  jq '.disagreements = ["read: codex-refreshed-0123456789abcdef"]' "$C/reply.json" > "$C/r.tmp" && mv "$C/r.tmp" "$C/reply.json"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+}
+
+@test "r8: a reply quoting a login value that is also secret-shaped is not kept beside the log" {
+  local tok; tok="$(printf '%s_%s' ghp abcdefghijklmnopqrstuvwxyz0123456789)"
+  printf '{"tokens":{"access_token":"%s"}}\n' "$tok" > "$HOME/.codex/auth.json"
+  jq --arg t "$tok" '.disagreements = ["read: " + $t]' "$C/reply.json" > "$C/r.tmp" && mv "$C/r.tmp" "$C/reply.json"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "${LOG%.log}.reply.json" ] || { echo "held"; false; }
+}
+
+@test "r8: devin output quoting a value of the codex login is held back from the log" {
+  printf '{"tokens":{"access_token":"codex-access-0123456789abcdef"}}\n' > "$HOME/.codex/auth.json"
+  printf 'codex-access-0123456789abcdef' > "$D/leak"
+  echo leakout > "$D/mode"
+  run judge
+  if grep -q 'codex-access-0123456789abcdef' "$LOG" "${LOG%.log}.attempt.log" 2>/dev/null; then false; fi
+}
+
+@test "r8: devin's auth status runs outside the copy, and a change to the codex input during it stops the run" {
+  export TMPDIR="$BATS_TEST_TMPDIR/tmpa"
+  mkdir -p "$TMPDIR"
+  printf '%s\n' "$TMPDIR/vetdd-judge.*/judge" > "$D/auth_write_glob"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+  [[ "$(cat "$D/seen.auth_pwd")" != *vetdd-devin-ws* ]] || { cat "$D/seen.auth_pwd"; false; }
+}
+
+@test "r8: a credential value written with TOML escapes (-) is matched as decoded" {
+  printf 'windsurf_api_key = "test\\u002dkey-0123456789abcdefghij"\napi_server_url = "https://server.example.invalid"\n' > "$HOME/.local/share/devin/credentials.toml"
+  printf '"test-key-0123456789abcdefghij"' > "$D/leak"
+  echo rawleak > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+}
+
+@test "r8: a quoted {} after the verdict does not replace it" {
+  echo strtail > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r8: a devin version line that is not a version is not recorded" {
+  printf 'ghp_abcdefghijklmnopqrstuvwxyz0123456789 is your key\n' > "$D/version"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.devin_version' "$OUT.meta.json")" = null ]
+}
+
+@test "r8: long camel-case test names quoted in a reply are not taken for an encoded secret" {
+  echo camel > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "r8: an exported user_home or d_cred does not change which logins a reply is checked against" {
+  printf '{"tokens":{"access_token":"codex-access-0123456789abcdef"}}\n' > "$HOME/.codex/auth.json"
+  printf '"codex-access-0123456789abcdef"' > "$D/leak"
+  echo rawleak > "$D/mode"
+  mkdir -p "$BATS_TEST_TMPDIR/elsewhere"
+  user_home="$BATS_TEST_TMPDIR/elsewhere" d_cred="$BATS_TEST_TMPDIR/elsewhere/none.toml" run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+}
+
+@test "r8: a .devin that appears above devin's copy after the first check (a shared TMPDIR) keeps the judge run from starting" {
+  export TMPDIR="$BATS_TEST_TMPDIR/tmpr"
+  mkdir -p "$TMPDIR"
+  printf '%s\n' "$TMPDIR/.devin" > "$D/auth_mkdir"
+  run judge
+  expect_fallback ".devin"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r8: another tool's settings in the copy (.cursor) are named in a warning; devin still judges" {
+  mkdir -p "$CAND/c1/artifact/.cursor"
+  printf '{}\n' > "$CAND/c1/artifact/.cursor/mcp.json"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *".cursor"* ]] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
 }

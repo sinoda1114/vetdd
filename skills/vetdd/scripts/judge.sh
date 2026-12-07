@@ -38,8 +38,9 @@
 # a link to the user's devin/credentials.toml (never copied; a token devin refreshes in place of the
 # link is written back when the user's file is unchanged); TMPDIR a private one; and TERM=dumb. Devin has
 # no --output-schema: the prompt gets the second block of references/judge-prompt.md (the JSON object
-# alone, with the schema), and the last top-level JSON object of its stdout is the reply
-# (lib/json-extract.sh, with bounded work). A reply that quotes a value of devin's credentials file, as
+# alone, with the schema), and the reply is the last top-level JSON object (one with the verdict's
+# keys first) of devin's own final answer, the last agent step's message in its export, not of its
+# stdout, where a file it read can show (lib/json-extract.sh, with bounded work). A reply that quotes a value of devin's credentials file, as
 # read at the start or as refreshed during the run, written as is or with its letters and digits spread
 # apart, exits 8 (the secret check knows shapes, not this token's); when no value can be read for this
 # check, devin is not used. The devin version is recorded in <out>.meta.json (devin_version). The verdict is checked against the rubric the judges were given,
@@ -332,6 +333,9 @@ keep_login() {
 # Every name the cleanup reads is set here, before the traps: a value from the caller's environment
 # (jdir=...) never names a directory the cleanup changes.
 priv=""; work=""; jdir=""; d_work_ro=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
+# The names the login checks read (vetdd_login_values) too: a caller's exported user_home or d_cred
+# never decides which logins a reply is checked against.
+user_home=""; jhome=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
 cleanup() {
   vetdd_devin_remove
   [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }
@@ -361,6 +365,9 @@ codex_preflight() {
   # The user's login as it was at the start, as a sha256 the write-back below compares with (a cksum can
   # collide; no copy of the login is kept anywhere).
   auth_sum="$(vetdd_sha256 "$user_home/auth.json")" || die "cannot read $user_home/auth.json" 3
+  # The login's values as they are at the start, in memory, for the reply check (codex may refresh
+  # them during the run).
+  c_cred_init="$(vetdd_codex_values "$user_home/auth.json")"
   # One private directory (0700) holds the judge's CODEX_HOME and its HOME.
   priv="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-codex.XXXXXX")" || die "cannot create a temporary directory" 1
   jhome="$priv/codex"; judge_home="$priv/home"
@@ -567,6 +574,18 @@ fi
 # copy (~/.aws/credentials). <out> may be committed, so a secret-shaped reply is never written there.
 # Every kind, always: --allow-secrets covers input paths a human checked, not what the judge may
 # have read outside the copy and quoted.
+# Every judge's reply (codex's too) is checked against the values of the logins it could read and
+# quote: devin's credentials and codex's auth.json (as at the start, as now, and as codex refreshed it
+# in its private CODEX_HOME). First: a reply that matches is never kept, not even beside the log.
+# A login kept only in a keyring has no values here.
+login_values="$(vetdd_login_values)"
+if [ -n "$login_values" ]; then
+  lv_rc=0; printf '%s\n' "$login_values" | vetdd_cred_match "$work/reply.json" || lv_rc=$?
+  login_values=""
+  [ "$lv_rc" -eq 1 ] \
+    || die "the judge's reply quotes a value of a login (devin's credentials or codex's auth.json), or could not be checked against them; it was not written to $out, and nothing of it was kept" 8
+fi
+
 reply_hits="$(vetdd_find_secrets judge-reply < "$work/reply.json")" \
   || die "the secret check on the judge's reply failed; nothing was written to $out" 1
 if [ -n "$reply_hits" ]; then
@@ -575,16 +594,6 @@ if [ -n "$reply_hits" ]; then
   held="${final_log%.log}.reply.json"
   ( umask 077 && rm -f "$held" && cp "$work/reply.json" "$held" ) || die "cannot keep the reply at $held" 1
   die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held) locally: if the hit only quotes test data you allowed, copy the reply to $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version; otherwise treat the run as blocked" 8
-fi
-
-# Every judge's reply (codex's too) is checked against the values of the logins it could read and
-# quote: devin's credentials and codex's auth.json. A login kept only in a keyring has no values here.
-login_values="$(vetdd_login_values)"
-if [ -n "$login_values" ]; then
-  lv_rc=0; printf '%s\n' "$login_values" | vetdd_cred_match "$work/reply.json" || lv_rc=$?
-  login_values=""
-  [ "$lv_rc" -eq 1 ] \
-    || die "the judge's reply quotes a value of a login (devin's credentials or codex's auth.json), or could not be checked against them; it was not written to $out, and nothing of it was kept" 8
 fi
 
 # A long run of base64 letters (upper case, lower case, and digits together) is how a secret the

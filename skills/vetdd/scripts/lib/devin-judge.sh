@@ -166,11 +166,15 @@ d_cred_values() {
   local urls=0
   [ "${1:-}" != --urls ] || { urls=1; shift; }
   D_URLS=$urls perl -e '
+    sub dec { my $x = shift; my %m = (b => "\b", t => "\t", n => "\n", f => "\f", r => "\r", "\"" => "\"", "\\" => "\\");
+      $x =~ s/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([btnfr"\\]))/defined $1 ? chr(hex $1) : defined $2 ? chr(hex $2) : $m{$3}/ge; utf8::encode($x); $x }
     for my $f (@ARGV) {
       open(my $h, "<", $f) or next; local $/; my $s = <$h>; next unless defined $s; my @v; our @u;
-      $s =~ s{"""\n?(.*?)"""}{push @v, $1; " "}gse;
+      # A basic string ("..." and """...""") is taken as written and with its TOML escapes decoded
+      # (\u002d is "-"), as devin reads the value.
+      $s =~ s{"""\n?(.*?)"""}{push @v, $1, dec($1); " "}gse;
       $s =~ s{\x27\x27\x27\n?(.*?)\x27\x27\x27}{push @v, $1; " "}gse;
-      $s =~ s{"((?:\\.|[^"\\\n])*)"}{push @v, $1; " "}ge;
+      $s =~ s{"((?:\\.|[^"\\\n])*)"}{push @v, $1, dec($1); " "}ge;
       $s =~ s{\x27([^\x27\n]*)\x27}{push @v, $1; " "}ge;
       push @v, $1 while $s =~ /=[ \t]*([^\s,\[\]{}#"\x27]+)/g;
       for (@v) { s/^\s+|\s+$//g; next if /\n/;
@@ -236,7 +240,7 @@ vetdd_devin_remove() {
 d_run_limited() {
   d_limit="$1"; d_o="$2"; d_e="$3"; shift 3
   rm -f "$d_root/timed-out"
-  ( cd "$d_ws" && clear_devin_env && exec "$d_perl" -e 'setpgrp(0, 0); exec @ARGV or exit 127' "$d_path" "$@" ) \
+  ( cd "${d_cwd:-$d_ws}" && clear_devin_env && exec "$d_perl" -e 'setpgrp(0, 0); exec @ARGV or exit 127' "$d_path" "$@" ) \
     < /dev/null > "$d_o" 2>> "$d_e" 3>&- &
   d_pid=$!; d_pgid=$d_pid
   # On TERM the watchdog stops every job of its own (its sleep, even one whose pid is not stored yet
@@ -291,33 +295,50 @@ vetdd_cred_match() {
 }
 
 # vetdd_login_values: the values of the logins a judge could read and quote, one per line: devin's
-# credentials (as read at the start of a Devin run, and as they are now) and codex's auth.json (every
-# JSON string of 12 bytes or more that is not a URL). judge.sh checks every judge's reply against them.
+# credentials (as read at the start of a Devin run, and as they are now) and codex's auth.json (as
+# read at the start, as it is now, and as codex refreshed it in its private CODEX_HOME). judge.sh
+# checks every judge's reply against them, and d_log_checked what goes to the log.
 vetdd_login_values() {
-  local c="${user_home:-${CODEX_HOME:-${HOME:-/nonexistent}/.codex}}/auth.json"
+  local c="${user_home:-${HOME:-/nonexistent}/.codex}/auth.json"
+  [ -n "${user_home:-}" ] || [ -z "${CODEX_HOME:-}" ] || [ "${CODEX_HOME:-}" = "${jhome:-}" ] || c="$CODEX_HOME/auth.json"
   [ -z "${d_cred_init:-}" ] || printf '%s\n' "$d_cred_init"
   d_cred_values "${d_cred:-${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}/devin/credentials.toml}"
-  [ ! -f "$c" ] || jq -r '.. | strings | select(length >= 12 and (test("^https?://"; "i") | not))' "$c" 2>/dev/null
+  [ -z "${c_cred_init:-}" ] || printf '%s\n' "$c_cred_init"
+  vetdd_codex_values "$c"
+  # A token codex refreshed during the run replaces the link in its private CODEX_HOME; it reaches the
+  # user's file only at exit.
+  [ -z "${jhome:-}" ] || vetdd_codex_values "$jhome/auth.json"
+  return 0
+}
+
+# vetdd_codex_values <auth.json>: every JSON string in it of 12 bytes or more that is not a URL, one
+# per line; nothing when it cannot be read.
+vetdd_codex_values() {
+  [ -f "$1" ] || return 0
+  jq -r '.. | strings | select(length >= 12 and (test("^https?://"; "i") | not))' "$1" 2>/dev/null
   return 0
 }
 
 # d_has_cred <file>: whether <file> holds a value of devin's credentials: those read at the start, those
 # of a file devin wrote in place of the link (a refreshed token), and those now in the user's file,
-# read through the link (another devin session may refresh it meanwhile). As vetdd_cred_match.
+# read through the link (another devin session may refresh it meanwhile), and codex's login values
+# (vetdd_login_values), so the log holds neither. As vetdd_cred_match.
 d_has_cred() {
-  { [ -z "${d_cred_init:-}" ] || printf '%s\n' "$d_cred_init"
-    [ -z "${d_root:-}" ] || d_cred_values "$d_root/data/devin/credentials.toml"
-    [ -z "${d_cred:-}" ] || d_cred_values "$d_cred"; } | vetdd_cred_match "$1"
+  { vetdd_login_values
+    [ -z "${d_root:-}" ] || d_cred_values "$d_root/data/devin/credentials.toml"; } | vetdd_cred_match "$1"
 }
 
 # vetdd_encoded_runs <file>: one line per long run of base64 letters in <file> (40 or more of A-Z,
-# a-z, 0-9, and "+", with upper case, lower case, and digits all in it), or nothing. How a secret the
+# a-z, 0-9, and "+", with lower case and digits in it and a quarter or more of it upper case: base64
+# is about 40% capitals, a camel-case test name such as shouldReturn404WhenUserIsNotFound about 20%),
+# or nothing. How a secret the
 # judge read outside its copy would be carried past the shape and login checks; judge.sh applies it
 # to the reply, d_log_checked to what goes to the log. Hex (a sha256) has no upper case and passes;
 # "/", "_", and "-" end a run, so a path or an identifier with separators passes too.
 vetdd_encoded_runs() {
-  perl -ne 'while (/([A-Za-z0-9+]{40,}={0,2})/g) { my $x = $1;
-    print "encoded-run: ", length($x), " characters\n" if $x =~ /[A-Z]/ && $x =~ /[a-z]/ && $x =~ /[0-9]/ }' "$1"
+  perl -ne 'while (/([A-Za-z0-9+]{40,}={0,2})/g) { my $x = $1; my $u = () = $x =~ /[A-Z]/g;
+    print "encoded-run: ", length($x), " characters\n"
+      if $x =~ /[a-z]/ && $x =~ /[0-9]/ && $u >= 0.25 * length($x) }' "$1"
 }
 
 # The most bytes of devin's output that are read: the same cap as lib/json-extract.sh. The export
@@ -386,6 +407,17 @@ d_refuse_workspace() {
   done
 }
 
+# d_check_work: stop the run (exit 3) when the codex fallback's input ($work) changed since its
+# manifest was taken, or cannot be checked (the manifest itself changed: it is in devin's reach). A
+# changed judge input is no fallback case: codex would grade what the failed judge changed. Run after
+# every devin call.
+d_check_work() {
+  vetdd_devin_manifest "$work" > "$d_root/jdir.after" 2>/dev/null || rm -f "$d_root/jdir.after"
+  [ -n "$d_jb_sum" ] && [ "$(vetdd_sha256 "$d_root/jdir.before" 2>/dev/null)" = "$d_jb_sum" ] || rm -f "$d_root/jdir.before"
+  [ "$(d_compare_manifests "$d_root/jdir.before" "$d_root/jdir.after")" = match ] \
+    || die "the judge input (the codex fallback's copy) changed while devin ran, or could not be checked; the run is stopped" 3
+}
+
 # vetdd_devin_judge: run the Devin judge and leave the JSON object of its reply in $work/reply.json
 # (return 0), or set fallback_reason and return 1 when Devin cannot deliver: devin missing, not logged
 # in, a workspace it must not start in, a nonzero exit, past $devin_timeout seconds, a copy that
@@ -425,6 +457,11 @@ vetdd_devin_judge() {
     || die "cannot write devin's config in $d_root/cfg" 1
   cp -R "$jdir" "$dws/judge" || die "cannot copy the judge's input for devin" 1
   d_ws="$(cd "$dws/judge" && pwd -P)" || die "cannot enter $dws/judge" 1
+  d_others="$(cd "$d_ws" && find . \( -iname .claude -o -iname .cursor -o -iname .codex -o -iname .vscode \
+    -o -iname .continue -o -iname .mcp.json -o -iname AGENTS.md -o -iname CLAUDE.md \) -print 2>/dev/null | head -n 5 | vetdd_printable)"
+  # Other tools' settings are not read (read_config_from is all off): named, not refused.
+  [ -z "$d_others" ] || printf "judge.sh: note: devin's copy holds other tools' settings (%s); devin is set not to read them (read_config_from off)\n" \
+    "$(printf '%s' "$d_others" | tr '\n' ' ')" >&2
   d_why="$(d_copy_settings)"
   [ -z "$d_why" ] || die "$d_why; a candidate's files must not hold it (it would choose the judge), so the run is stopped" 3
   d_why="$(d_refuse_workspace)"
@@ -434,23 +471,8 @@ vetdd_devin_judge() {
   left="$(env_left clear_devin_env "HOME XDG_CONFIG_HOME XDG_DATA_HOME TMPDIR TERM")" \
     || die "cannot read what devin's environment would hold: env -0 listed no HOME (an env without -0?)" 1
   [ -z "$left" ] || { fallback_reason="judge.sh cannot take these out of devin's environment:$(printf '%s' "$left" | vetdd_printable)"; return 1; }
-  # The login is checked in the same private environment the judge runs in. Its output stays out of
-  # the reason (which reaches <out>.meta.json): it goes to the log only when it holds nothing secret.
-  d_rc=0
-  d_run_limited 60 "$d_root/auth.out" "$d_root/auth.err" auth status || d_rc=$?
-  if [ -e "$d_root/timed-out" ]; then
-    fallback_reason="\`devin auth status\` did not answer within 60s"; return 1
-  fi
-  if ! grep -q '^Logged in' "$d_root/auth.out" 2>/dev/null; then
-    d_log_checked "devin auth status" "$d_root/auth.out"
-    d_log_checked "devin auth status (stderr)" "$d_root/auth.err"
-    fallback_reason="devin is not logged in (\`devin auth status\` exited $d_rc; its output is in the judge log when it holds nothing secret); run \`devin auth login\`"
-    return 1
-  fi
-  # The version that ran, for the record (Devin updates itself; the deny list was measured on 3000.16).
-  d_run_limited 20 "$d_root/version.out" "$d_root/version.err" --version || true
-  devin_version="$(head -n 1 "$d_root/version.out" 2>/dev/null | vetdd_printable)"
-  # Read-only from here, and a manifest of the copy as devin gets it: the mode bits only slow a judge
+  # Read-only from here, before devin first runs (auth status, --version), and a manifest of the
+  # copy as devin gets it: the mode bits only slow a judge
   # down (the owner can undo them), so the manifest after the run is what decides. The codex
   # fallback's whole input, $work (its copy and the prompt it reads on stdin), is read-only and
   # checked the same way: a judge that reached it would steer codex. Nothing is added to $work during
@@ -463,6 +485,33 @@ vetdd_devin_judge() {
   # and a file that no longer has it counts as one that could not be written (cannot-check).
   d_mb_sum="$(vetdd_sha256 "$d_root/manifest.before" 2>/dev/null)"
   d_jb_sum="$(vetdd_sha256 "$d_root/jdir.before" 2>/dev/null)"
+  # The login is checked in the same private environment the judge runs in. Its output stays out of
+  # the reason (which reaches <out>.meta.json): it goes to the log only when it holds nothing secret.
+  # auth status and --version run in devin's private home, not in the copy.
+  d_rc=0; d_cwd="$d_root/home"
+  d_run_limited 60 "$d_root/auth.out" "$d_root/auth.err" auth status || d_rc=$?
+  d_check_work
+  if [ -e "$d_root/timed-out" ]; then
+    fallback_reason="\`devin auth status\` did not answer within 60s"; return 1
+  fi
+  if ! grep -q '^Logged in' "$d_root/auth.out" 2>/dev/null; then
+    d_log_checked "devin auth status" "$d_root/auth.out"
+    d_log_checked "devin auth status (stderr)" "$d_root/auth.err"
+    fallback_reason="devin is not logged in (\`devin auth status\` exited $d_rc; its output is in the judge log when it holds nothing secret); run \`devin auth login\`"
+    return 1
+  fi
+  # The version that ran, for the record (Devin updates itself; the deny list was measured on 3000.16).
+  d_run_limited 20 "$d_root/version.out" "$d_root/version.err" --version || true
+  d_cwd=""
+  d_check_work
+  # Recorded only when it reads as a version ("devin 3000.16.16 (37875ab7ce1e)"): the line is devin's
+  # output, and it reaches <out>.meta.json.
+  devin_version="$(head -n 1 "$d_root/version.out" 2>/dev/null)"
+  printf '%s' "$devin_version" | grep -Eqx 'devin [0-9][0-9.]*( \([0-9A-Za-z._-]+\))?' || devin_version=""
+  # The directories above the copy again, right before the judge run: a shared TMPDIR could have
+  # gained a .devin since the first check.
+  d_why="$(d_refuse_workspace)"
+  [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }
   printf '=== devin judge (%s) ===\n' "$model" >> "$log"
   d_rc=0
   d_run_limited "$devin_timeout" "$d_root/out.txt" "$d_root/err.txt" --model "$model" --sandbox \
@@ -470,18 +519,14 @@ vetdd_devin_judge() {
     --export "$d_root/export.json" --prompt-file "$d_root/prompt.txt" -p || d_rc=$?
   printf 'devin exit: %s\n' "$d_rc" >> "$log"
   vetdd_devin_manifest "$d_ws" > "$d_root/manifest.after" 2>/dev/null || rm -f "$d_root/manifest.after"
-  vetdd_devin_manifest "$work" > "$d_root/jdir.after" 2>/dev/null || rm -f "$d_root/jdir.after"
+  d_check_work
   chmod -R u+w "$work" 2>/dev/null; d_work_ro=""
-  [ -n "$d_jb_sum" ] && [ "$(vetdd_sha256 "$d_root/jdir.before" 2>/dev/null)" = "$d_jb_sum" ] || rm -f "$d_root/jdir.before"
   if [ -z "$d_mb_sum" ] || [ "$(vetdd_sha256 "$d_root/manifest.before" 2>/dev/null)" != "$d_mb_sum" ]; then
     rm -f "$d_root/manifest.before"
     d_mb_forged=1
   else
     d_mb_forged=""
   fi
-  # A changed judge input is no fallback case: codex would grade what the failed judge changed.
-  [ "$(d_compare_manifests "$d_root/jdir.before" "$d_root/jdir.after")" = match ] \
-    || die "the judge input (the codex fallback's copy) changed while devin ran, or could not be checked; the run is stopped" 3
   # devin's own output goes to the log only when it holds nothing secret-shaped; its export (the files
   # it read, as tool output) stays in the private root and goes with it.
   d_log_checked "devin stderr" "$d_root/err.txt"
@@ -506,7 +551,7 @@ vetdd_devin_judge() {
   [ -n "$d_names" ] \
     || { fallback_reason="devin's export has no agent step, so it does not show the requested model $model ran"; return 1; }
   [ "$d_names" = "$(printf '%s' "$model" | tr 'A-Z' 'a-z')" ] \
-    || { fallback_reason="devin's agent steps ran $(printf '%s' "$d_names" | vetdd_printable), not only the requested model $model"; return 1; }
+    || { fallback_reason="devin's export shows an agent step on another model than the requested $model (the names are not copied here: they are devin's output)"; return 1; }
   # The verdict comes from devin's own final answer, the last agent step's message in its export,
   # not from stdout, where a tool's output (a candidate file devin read, holding a planted verdict)
   # may show too.
@@ -515,7 +560,7 @@ vetdd_devin_judge() {
     || { fallback_reason="devin's export could not be read for its final answer"; return 1; }
   [ "$(wc -c < "$d_root/answer.txt" | tr -d ' ')" -le "$d_out_cap" ] \
     || { fallback_reason="devin's final answer is too large (over $d_out_cap bytes), so no verdict is read from it"; return 1; }
-  vetdd_last_json_object "$d_root/answer.txt" > "$work/reply.json" \
+  VETDD_JSON_KEYS="eval_id run_id rubric_version labels" vetdd_last_json_object "$d_root/answer.txt" > "$work/reply.json" \
     || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's final answer (the last agent step of its export)"; return 1; }
   # A match exits 8 rather than falling back, whatever the value (a non-secret one such as an e-mail
   # address included): a reply that quotes the login file shows the judge read it, as a candidate

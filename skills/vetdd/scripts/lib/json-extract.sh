@@ -8,7 +8,9 @@
 # an array of diagnostics, an object inside the verdict) is ever a candidate; a valid object is a
 # candidate. A span that is not valid JSON (prose such as `[progress: ... ]` or `Scores ["c1 is 2]`,
 # whose unpaired quote would shift the string tracking) is not consumed: the scan goes on one byte
-# later, inside it. The last candidate wins and is printed verbatim. Input past 1 MiB yields no
+# later, inside it. The last candidate wins and is printed verbatim; with VETDD_JSON_KEYS (names
+# separated by spaces) set, the last candidate holding all those keys wins over a later one that does
+# not (a quoted "{}" after the verdict). Input past 1 MiB yields no
 # object (return 1: the judge falls back): a cut would lose where an array opened, and its elements
 # would read as top-level objects. The work is bounded, so a hostile output (closed but
 # invalid nested brackets make every start scan to the end) cannot make it run for long: past 20
@@ -21,7 +23,7 @@ vetdd_last_json_object() {
     while (length($s) <= $max) { my $r = read(STDIN, $s, $max + 1 - length($s), length($s)); last unless $r }
     exit 1 if length($s) > $max;
     my ($n, $i, $best, $open, $walked, $decoded) = (length $s, 0, undef, 0, 0, 0);
-    my $json = JSON::PP->new;
+    my $json = JSON::PP->new; my @keys = split " ", ($ENV{VETDD_JSON_KEYS} // ""); my $keyed;
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }
@@ -41,9 +43,12 @@ vetdd_last_json_object() {
       my $span = substr($s, $i, $j - $i + 1);
       $decoded += length $span; exit 1 if $decoded > 8 * (1 << 20);
       my $v = eval { $json->decode($span) };
-      if (defined $v) { $best = $span if ref $v eq "HASH"; $i = $j + 1; next }
+      if (defined $v) {
+        if (ref $v eq "HASH") { $best = $span; $keyed = $span if !grep { !exists $v->{$_} } @keys }
+        $i = $j + 1; next }
       $i++;
     }
+    $best = $keyed if @keys && defined $keyed;
     defined $best or exit 1;
     print $best, "\n";' < "$1"
 }
