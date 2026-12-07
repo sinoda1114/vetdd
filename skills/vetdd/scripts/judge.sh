@@ -235,10 +235,11 @@ else
   die "--out must be inside a git repository (the judge log goes to <git root>/.vetdd/judge-logs)"
 fi
 log="$root/.vetdd/judge-logs/$eval_id-$run_id.log"
-# This attempt writes its own log; it replaces the run's log only when a verdict is written, so a run
-# that cannot judge again (codex logged out, both judges failed) leaves the earlier log, which the
-# earlier verdict's meta names, as it was.
-final_log="$log"; log="${final_log%.log}.attempt.log"
+# This attempt writes its own log, judge.log in a private directory <id>.attempt.XXXXXX (made below;
+# no run's log, which ends in .log, can be that name); it replaces the run's log only when a verdict is
+# written, so a run that cannot judge again (codex logged out, both judges failed) leaves the earlier
+# log, which the earlier verdict's meta names, as it was.
+final_log="$log"
 
 codex="${VETDD_CODEX_BIN:-codex}"
 # VETDD_JUDGE_KEEP_ENV names more variables the judge (devin or codex) keeps (a proxy or CA bundle of one's own): split
@@ -367,7 +368,8 @@ codex_preflight() {
   auth_sum="$(vetdd_sha256 "$user_home/auth.json")" || die "cannot read $user_home/auth.json" 3
   # The login's values as they are at the start, in memory, for the reply check (codex may refresh
   # them during the run).
-  c_cred_init="$(vetdd_codex_values "$user_home/auth.json")"
+  c_cred_init="$c_cred_init
+$(vetdd_codex_values "$user_home/auth.json")"
   # One private directory (0700) holds the judge's CODEX_HOME and its HOME.
   priv="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-codex.XXXXXX")" || die "cannot create a temporary directory" 1
   jhome="$priv/codex"; judge_home="$priv/home"
@@ -527,10 +529,16 @@ render_block 1 > "$work/prompt.txt" || die "cannot render references/judge-promp
 
 invoked_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 mkdir -p "${log%/*}" || die "cannot create ${log%/*}" 1
-# Owner-only: the log may hold what the judge read.
-( umask 077 && rm -f "$log" && : > "$log" ) || die "cannot write $log" 1
+# Owner-only (the directory is 0700, the log 0600): the log may hold what the judge read.
+attempt_dir="$(mktemp -d "${final_log%.log}.attempt.XXXXXX")" || die "cannot create an attempt directory beside $final_log" 1
+log="$attempt_dir/judge.log"
+( umask 077 && : > "$log" ) || die "cannot write $log" 1
 # An earlier version kept devin's export beside the log; one left from an earlier run is not this one's.
 rm -f "${final_log%.log}.devin-export.json"
+# Both logins' values as they are at the start, in memory, whichever judge runs: another session may
+# refresh either file during the run, and the judge may have read the value it held before.
+d_cred_init="$(d_cred_values "${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}/devin/credentials.toml")"
+c_cred_init="$(vetdd_codex_values "${CODEX_HOME:-${HOME:-/nonexistent}/.codex}/auth.json")"
 if [ "$engine" = devin ]; then
   if ! vetdd_devin_judge; then
     # Devin's root (its copy, prompt, output, export) goes before anything else reads the disk: the
@@ -560,11 +568,15 @@ if [ "$engine" = codex ]; then
     --ephemeral --ignore-user-config --ignore-rules -c 'web_search="disabled"' -c 'shell_environment_policy.inherit="core"' \
     -c 'cli_auth_credentials_store="file"' \
     --skip-git-repo-check --output-schema "$skill/schemas/verdict.schema.json" -o "$work/reply.json" \
-    < "$work/prompt.txt" >> "$log" 2>&1
+    < "$work/prompt.txt" > "$work/codex.out" 2>&1
   rc=$?
+  # codex's own output goes to the log, and its tail to the terminal, only when it holds nothing
+  # secret-shaped, no long base64-shaped run, and no login value (as devin's output does).
+  if d_log_checked "codex" "$work/codex.out" lenient; then codex_shown=1; else codex_shown=""; fi
   if [ "$rc" -ne 0 ]; then
-    # The log is the judge's output; strip control characters so it cannot drive the terminal.
-    grep -v 'rmcp::transport' "$log" | tail -n 5 | vetdd_printable >&2
+    # Control characters stripped so the output cannot drive the terminal.
+    if [ -n "$codex_shown" ]; then grep -v 'rmcp::transport' "$work/codex.out" | tail -n 5 | vetdd_printable >&2
+    else printf "judge.sh: codex's output was held back from the log and the terminal (it holds text shaped like a secret)\n" >&2; fi
     die "codex exec failed (exit $rc); full output in $log. codex runs with an allowlisted environment (PATH, locale, proxy, SSL_CERT_FILE, CODEX_CA_CERTIFICATE): if it needs another variable of yours, name it in VETDD_JUDGE_KEEP_ENV" 6
   fi
   codex_judging=""
@@ -634,6 +646,7 @@ jq -n --arg model "$model" --arg effort "$effort" --arg invoked_at "$invoked_at"
 # The verdict and its meta are written: this attempt's log becomes the run's log (until here a failed
 # attempt left the earlier one, which the earlier verdict's meta names, as it was).
 mv -f "$log" "$final_log" || die "cannot move the judge log to $final_log" 1
+rmdir "$attempt_dir" 2>/dev/null
 log="$final_log"
 printf 'judge log: %s\n' "$log"
 

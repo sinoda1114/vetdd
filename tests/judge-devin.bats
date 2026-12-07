@@ -179,6 +179,21 @@ fi
 if [ "$mode" = camel ]; then
   jq '.disagreements = ["shouldReturn404WhenUserIsNotFoundInRepository and TestHandleRequestReturns404WhenNotFoundAtAll"]' "$d/reply.json"; exit 0
 fi
+if [ "$mode" = termok ]; then
+  # A devin that is past its deadline when TERM comes, and then exits 0 with its verdict (its output
+  # and export are complete before the deadline).
+  trap - EXIT
+  cat "$d/reply.json" > "$d/stdout.txt"
+  finish
+  trap 'exit 0' TERM
+  sleep 30 & wait $!
+  exit 0
+fi
+if [ "$mode" = codexupdate ]; then
+  # Another session refreshes the user's codex login while devin judges; devin quotes the old value.
+  printf '{"tokens":{"access_token":"codex-new-0123456789abcdef"}}\n' > "$(cat "$d/codex_auth_path")"
+  jq --arg t "$(cat "$d/leak")" '.disagreements = ["read: " + $t]' "$d/reply.json"; exit 0
+fi
 if [ "$mode" = credtarget ]; then
   jq '.disagreements = ["read: target-token-0123456789"]' "$d/reply.json"; exit 0
 fi
@@ -243,6 +258,7 @@ if [ "$1" = exec ] && [ "${2:-}" = --help ]; then printf '  --ephemeral\n  --ign
 if [ "$1" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
 printf '%s\n' "$@" > "$d/seen.args"
 cat > /dev/null
+[ ! -f "$d/say" ] || printf 'codex says: %s\n' "$(cat "$d/say")"
 [ "$(cat "$d/mode" 2>/dev/null)" != fail ] || { echo "fake codex: simulated failure" >&2; exit 1; }
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
@@ -949,12 +965,13 @@ JSONC
 }
 
 @test "r4: no watchdog sleep is left behind after devin's runs" {
-  # Only sleeps that were not there before the run count (another test's fake may leave a sleep 60).
+  # The judge run's deadline is unique (987): a sleep 60 may belong to anything else on the machine.
+  # Only sleeps that were not there before the run count.
   local before after p
-  before=" $(pgrep -f '^sleep (987|60)$' | tr '\n' ' ') "
+  before=" $(pgrep -f '^sleep 987$' | tr '\n' ' ') "
   VETDD_DEVIN_TIMEOUT=987 run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  after="$(pgrep -f '^sleep (987|60)$' | tr '\n' ' ')"
+  after="$(pgrep -f '^sleep 987$' | tr '\n' ' ')"
   for p in $after; do
     case "$before" in *" $p "*) ;; *) kill "$p" 2>/dev/null; echo "left: $p"; false ;; esac
   done
@@ -983,7 +1000,8 @@ JSONC
   printf 'plain output with nothing secret\n' > "$BATS_TEST_TMPDIR/o.txt"
   run d_has_cred "$BATS_TEST_TMPDIR/o.txt"
   [ "$status" -eq 2 ] || { echo "status $status"; false; }
-  d_log_checked "devin stdout" "$BATS_TEST_TMPDIR/o.txt"
+  # Held back: it returns 1.
+  if d_log_checked "devin stdout" "$BATS_TEST_TMPDIR/o.txt"; then false; fi
   if grep -q 'plain output' "$log"; then cat "$log"; false; fi
   grep -q 'held back' "$log"
 }
@@ -1057,7 +1075,7 @@ JSONC
   run judge
   [ "$status" -eq 8 ] || { echo "$output"; false; }
   local m
-  for f in "${LOG%.log}.attempt.log" "${LOG%.log}.reply.json"; do
+  for f in "${LOG%.log}".attempt.*/judge.log "${LOG%.log}.reply.json"; do
     m="$(perl -e 'printf "%o", (stat shift)[2] & 07777' "$f")"
     [ "$m" = 600 ] || { echo "$f $m"; false; }
   done
@@ -1210,7 +1228,7 @@ b"
   printf 'codex-access-0123456789abcdef' > "$D/leak"
   echo leakout > "$D/mode"
   run judge
-  if grep -q 'codex-access-0123456789abcdef' "$LOG" "${LOG%.log}.attempt.log" 2>/dev/null; then false; fi
+  if grep -rq 'codex-access-0123456789abcdef' "${LOG%/*}" 2>/dev/null; then false; fi
 }
 
 @test "r8: devin's auth status runs outside the copy, and a change to the codex input during it stops the run" {
@@ -1276,4 +1294,55 @@ b"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *".cursor"* ]] || { echo "$output"; false; }
   [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r9: codex's own output is checked before it reaches the log or the terminal" {
+  printf '{"tokens":{"access_token":"codex-access-0123456789abcdef"}}\n' > "$HOME/.codex/auth.json"
+  printf 'codex-access-0123456789abcdef' > "$C/say"
+  echo fail > "$C/mode"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 6 ] || { echo "$output"; false; }
+  [[ "$output" != *codex-access-0123456789abcdef* ]] || { echo "$output"; false; }
+  if grep -rq 'codex-access-0123456789abcdef' "${LOG%/*}"; then false; fi
+}
+
+@test "r9: a run's attempt log never touches another run's log (run ids r1 and r1.attempt)" {
+  mkdir -p "${LOG%/*}"
+  local other="${LOG%.log}.attempt.log"
+  printf 'the log of run 20260926-1200.attempt\n' > "$other"
+  rm -f "$HOME/.codex/auth.json"
+  run judge --model gpt-6.2-sol
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  grep -q 'the log of run 20260926-1200.attempt' "$other"
+}
+
+@test "r9: a devin that gets TERM past its deadline and then exits 0 has timed out; its verdict is not kept" {
+  echo termok > "$D/mode"
+  VETDD_DEVIN_TIMEOUT=1 run judge
+  expect_fallback "timed out"
+}
+
+@test "r9: a codex login refreshed by another session during a Devin run: a reply quoting the old value exits 8" {
+  printf '{"tokens":{"access_token":"codex-old-0123456789abcdef"}}\n' > "$HOME/.codex/auth.json"
+  printf '%s\n' "$HOME/.codex/auth.json" > "$D/codex_auth_path"
+  printf 'codex-old-0123456789abcdef' > "$D/leak"
+  echo codexupdate > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+}
+
+@test "r9: a candidate file name with a control character makes the judge fall back, not stop" {
+  printf 'x' > "$CAND/c1/artifact/tab	name.txt"
+  run judge
+  expect_fallback "cannot check"
+}
+
+@test "r9: devin is started without a shell even when it gets no arguments" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  clear_caller_env() { :; }
+  d_ws="$BATS_TEST_TMPDIR"; d_root="$BATS_TEST_TMPDIR/root"; mkdir -p "$d_root"; d_cwd=""
+  d_perl="$(command -v perl)"; d_path="/bin/echo; touch $BATS_TEST_TMPDIR/pwned"
+  d_run_limited 5 "$BATS_TEST_TMPDIR/o" "$BATS_TEST_TMPDIR/e" || true
+  [ ! -e "$BATS_TEST_TMPDIR/pwned" ]
 }

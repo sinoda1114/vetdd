@@ -155,8 +155,8 @@ arg_after() { awk -v f="$1" 'p { print; exit } $0 == f { p = 1 }' "$FAKE_ARGS"; 
   [[ "$output" == *"simulated [31mfailure[0m"* ]]
   [[ "$output" != *$'\033'* ]]
   # A failed attempt names its own log; the run's log is replaced only when a verdict is written.
-  [[ "$output" == *"${LOG%.log}.attempt.log"* ]]
-  grep -q 'simulated' "${LOG%.log}.attempt.log"
+  [[ "$output" == *"${LOG%.log}.attempt."* ]]
+  grep -q 'simulated' "${LOG%.log}".attempt.*/judge.log
 }
 
 @test "a valid reply is written verbatim to --out, with metadata beside it, and passes check-verdict" {
@@ -557,7 +557,7 @@ write_reply_with_token() {
   [ "$status" -eq 8 ]
   [[ "$output" == *"secret: github-token"* ]]
   [[ "$output" == *"the judge's reply holds text shaped like a secret; it was not written to $OUT"* ]]
-  [[ "$output" == *"Read the judge log (${LOG%.log}.attempt.log)"* ]]
+  [[ "$output" == *"Read the judge log (${LOG%.log}.attempt."* ]]
   # M1: the reply is kept beside the log (gitignored, outside the run directory) for that reading.
   [ -s "${LOG%.log}.reply.json" ]
   [[ "$output" == *"${LOG%.log}.reply.json"* ]]

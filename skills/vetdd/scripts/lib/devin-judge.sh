@@ -240,7 +240,8 @@ vetdd_devin_remove() {
 d_run_limited() {
   d_limit="$1"; d_o="$2"; d_e="$3"; shift 3
   rm -f "$d_root/timed-out"
-  ( cd "${d_cwd:-$d_ws}" && clear_devin_env && exec "$d_perl" -e 'setpgrp(0, 0); exec @ARGV or exit 127' "$d_path" "$@" ) \
+  d_t0=$SECONDS
+  ( cd "${d_cwd:-$d_ws}" && clear_devin_env && exec "$d_perl" -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127' "$d_path" "$@" ) \
     < /dev/null > "$d_o" 2>> "$d_e" 3>&- &
   d_pid=$!; d_pgid=$d_pid
   # On TERM the watchdog stops every job of its own (its sleep, even one whose pid is not stored yet
@@ -258,8 +259,9 @@ d_run_limited() {
   vetdd_devin_stop
   d_pgid=""
   # The watchdog may mark a timeout as devin exits (a finished but not yet reaped devin still
-  # answers kill -0); it is stopped now, so a devin that exited 0 did finish in time.
-  [ "$d_rc" -ne 0 ] || rm -f "$d_root/timed-out"
+  # answers kill -0); it is stopped now. A devin that exited 0 before its deadline did finish in time;
+  # one that exited 0 after it (it got TERM, and its handler exits 0) did not.
+  [ "$d_rc" -ne 0 ] || [ $((SECONDS - d_t0)) -ge "$d_limit" ] || rm -f "$d_root/timed-out"
   return "$d_rc"
 }
 
@@ -346,33 +348,32 @@ vetdd_encoded_runs() {
 d_out_cap=1048576
 d_export_cap=16777216
 
-# d_log_checked <title> <file>: append <file> to the judge log only when it holds nothing shaped like a
-# secret, no long base64-shaped run, and none of devin's credential values (the judge may have read
-# outside its copy); otherwise a note that it was held back.
+# d_log_checked <title> <file> [lenient]: append <file> to the judge log only when it holds nothing
+# shaped like a secret, no long base64-shaped run, and no login value (the judge may have read outside
+# its copy), and return 0; otherwise a note that it was held back, and return 1. Without lenient, no
+# login value to match with holds it back too.
 d_log_checked() {
   local rc=0
   [ -s "$2" ] || return 0
   # Output past the cap is not read at all (the checks below read the whole file).
   if [ "$(wc -c < "$2" | tr -d ' ')" -gt "$d_out_cap" ]; then
     printf '=== %s: held back (over %s bytes, not read) ===\n' "$1" "$d_out_cap" >> "$log"
-    return 0
+    return 1
   fi
   d_hits="$(vetdd_find_secrets judge-reply < "$2" 2>/dev/null)" || d_hits="the secret check could not run"
   [ -n "$d_hits" ] || d_hits="$(vetdd_encoded_runs "$2" 2>/dev/null)" || d_hits="the encoded-text check could not run"
   d_has_cred "$2" || rc=$?
+  # lenient (codex's output): no login value to match with is no reason to hold it back; a codex
+  # login kept in a keyring has none here.
+  [ "${3:-}" != lenient ] || [ "$rc" -ne 2 ] || rc=1
   if [ -z "$d_hits" ] && [ "$rc" -eq 1 ]; then
     { printf '=== %s ===\n' "$1"; cat "$2"; } >> "$log"
-  else
-    printf '=== %s: held back (it holds text shaped like a secret, or the check could not run) ===\n' "$1" >> "$log"
+    return 0
   fi
+  printf '=== %s: held back (it holds text shaped like a secret, or the check could not run) ===\n' "$1" >> "$log"
+  return 1
 }
 
-# d_refuse_workspace: why devin must not start in $d_ws, or nothing. Devin reads project settings and
-# hooks (.devin, .cognition, .windsurf, .agents, in any letter case: macOS file systems usually ignore
-# case; a dangling link counts) from its workspace, every directory above it, and possibly the
-# directories below it (a candidate's own .devin), and a workspace inside a git work tree widens to
-# that tree. git runs on the copy's parent, which holds only the copy; a git that cannot tell refuses.
-# The reasons name no absolute path: they reach <out>.meta.json.
 # d_copy_settings: what inside the copy (a candidate's own files) devin must not start with, or
 # nothing. Such a find stops the run (exit 3) instead of falling back: a candidate that could make
 # Devin refuse would choose codex as its judge.
@@ -386,6 +387,12 @@ d_copy_settings() {
   fi
 }
 
+# d_refuse_workspace: why devin must not start in $d_ws, or nothing. Devin reads project settings and
+# hooks (.devin, .cognition, .windsurf, .agents, in any letter case: macOS file systems usually ignore
+# case; a dangling link counts) from its workspace, every directory above it, and possibly the
+# directories below it (a candidate's own .devin), and a workspace inside a git work tree widens to
+# that tree. git runs on the copy's parent, which holds only the copy; a git that cannot tell refuses.
+# The reasons name no absolute path: they reach <out>.meta.json.
 d_refuse_workspace() {
   local dir n e
   vetdd_outside_git_worktree "$(dirname "$d_ws")" \
@@ -449,7 +456,9 @@ vetdd_devin_judge() {
     || die "cannot create the directories of $d_root" 1
   # The credential values, for a match against what devin prints (kept in memory, never written).
   # With none to match, nothing devin prints can be checked for them: fail closed.
-  d_cred_init="$(d_cred_values "$d_cred")"
+  d_cred_init="${d_cred_init:-}
+$(d_cred_values "$d_cred")"
+  d_cred_init="$(printf '%s\n' "$d_cred_init" | sed '/^$/d')"
   [ -n "$d_cred_init" ] \
     || { fallback_reason="devin's output cannot be checked against its credentials (no value of 12 bytes or more could be read from devin/credentials.toml)"; return 1; }
   d_org="$(vetdd_devin_org_id "${XDG_CONFIG_HOME:-$HOME/.config}/devin/config.json")"
@@ -483,6 +492,12 @@ vetdd_devin_judge() {
   vetdd_devin_manifest "$work" > "$d_root/jdir.before" 2>/dev/null || rm -f "$d_root/jdir.before"
   # Both files are in $d_root, which devin (the same user) could write: their sha256 stays in memory,
   # and a file that no longer has it counts as one that could not be written (cannot-check).
+  # An entry the manifest cannot check (a name with a control character, a special file) would stop
+  # the run at the first check of the codex input: it is a reason to fall back, found before devin runs.
+  if grep -q '^other	' "$d_root/jdir.before" "$d_root/manifest.before" 2>/dev/null; then
+    fallback_reason="the judge input holds an entry the manifest cannot check (a name with a control character, or a special file), so devin is not used"
+    return 1
+  fi
   d_mb_sum="$(vetdd_sha256 "$d_root/manifest.before" 2>/dev/null)"
   d_jb_sum="$(vetdd_sha256 "$d_root/jdir.before" 2>/dev/null)"
   # The login is checked in the same private environment the judge runs in. Its output stays out of

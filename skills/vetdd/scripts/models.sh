@@ -64,13 +64,13 @@ is_claude() {
   esac
 }
 
-# Author-side roles run through the Agent tool, whose `model` takes the Claude aliases below; the
-# judge must not be Claude. Together these keep author and judge in different families (principle 6).
 # is_devin: the judge engine for a model name; judge.sh tells them apart the same way.
 is_devin() {
   case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in swe-*) return 0 ;; *) return 1 ;; esac
 }
 
+# Author-side roles run through the Agent tool, whose `model` takes the Claude aliases below; the
+# judge must not be Claude. Together these keep author and judge in different families (principle 6).
 check_author() {
   case "$2" in
     opus|sonnet|haiku|fable) ;;
