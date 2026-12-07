@@ -12,9 +12,10 @@ setup() {
   unset CODEX_HOME
   export CLAUDE_CONFIG_DIR="$HOME/.claude"
   DEST="$CLAUDE_CONFIG_DIR/skills/vetdd"
-  # A codex with a file login, so the judge's prerequisite is met unless a test takes it away.
+  # A devin and a codex with a file login, so the judge's prerequisites are met unless a test takes one away.
   mkdir -p "$BATS_TEST_TMPDIR/bin" "$HOME/.codex"
   printf '#!/bin/sh\nexit 0\n' > "$BATS_TEST_TMPDIR/bin/codex" && chmod +x "$BATS_TEST_TMPDIR/bin/codex"
+  printf '#!/bin/sh\nexit 0\n' > "$BATS_TEST_TMPDIR/bin/devin" && chmod +x "$BATS_TEST_TMPDIR/bin/devin"
   printf '{"token":"t"}\n' > "$HOME/.codex/auth.json"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 }
@@ -129,6 +130,22 @@ gid_of() { ls -ldn "$1" | awk '{print $4}'; }
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *codex* ]]
   same_as_tracked "$DEST"
+}
+
+@test "without devin it installs and warns that the judge falls back to codex" {
+  rm "$BATS_TEST_TMPDIR/bin/devin"
+  PATH="$(without devin)" run "$INSTALL"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"WARNING: devin not found"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"falls back to codex"* ]]
+  same_as_tracked "$DEST"
+}
+
+@test "with devin and codex in place it warns about neither" {
+  run "$INSTALL"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *"WARNING: devin"* ]]
+  [[ "$output" != *"WARNING: codex"* ]]
 }
 
 @test "with codex but no file login it installs and says how to log in for the judge" {

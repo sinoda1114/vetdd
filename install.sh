@@ -16,8 +16,9 @@
 # copy (content, execute bits, links) alone; otherwise move the existing one (a directory, or a link
 # to a development checkout) to ${CLAUDE_CONFIG_DIR:-~/.claude}/skills-backup/vetdd-<time> (-1 to -99,
 # then a random suffix, when taken) and put the copy in its place, moving the old one back when that fails or is
-# interrupted. Directories it creates are never writable by group or others. codex is not required to install,
-# but the separate judge needs it with a file login: a missing codex or login is reported, not fatal.
+# interrupted. Directories it creates are never writable by group or others. Neither devin nor codex is
+# required to install, but the separate judge runs on devin (logged in; checked by judge.sh, not here)
+# and falls back to codex with a file login: a missing devin, codex, or codex login is reported, not fatal.
 # Exit: 0 installed or up to date; 1 a required tool is missing or a step failed (the install in
 # place is kept); 2 usage error.
 set -u
@@ -60,10 +61,15 @@ done
 [ -z "$missing" ] \
   || die "missing required tools:$missing (macOS: brew install$missing; Debian/Ubuntu: apt-get install$missing, node from nodejs.org)"
 
-# The separate judge (judge.sh) runs codex with a file login it can lend to a private CODEX_HOME.
+# The separate judge (judge.sh) runs on devin (SWE-2.1, since 2026-12-07) and falls back to codex with a
+# file login it can lend to a private CODEX_HOME. devin's login is not checked here: `devin auth status`
+# can reach the network, and judge.sh checks it in the judge's own environment.
+if ! command -v devin >/dev/null 2>&1; then
+  say "WARNING: devin not found: the separate judge falls back to codex (below). Install Devin CLI and run \`devin auth login\` to judge with SWE-2.1"
+fi
 codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
 if ! command -v codex >/dev/null 2>&1; then
-  say "WARNING: codex not found: the separate judge cannot run, so test and verify modes end blocked. Install it (npm install -g @openai/codex) and log in with a file login (below)"
+  say "WARNING: codex not found: the separate judge has no fallback when devin cannot run, and without both, test and verify modes end blocked. Install it (npm install -g @openai/codex) and log in with a file login (below)"
 elif [ ! -f "$codex_home/auth.json" ]; then
   say "WARNING: no codex file login ($codex_home/auth.json): the judge cannot use a keyring login. Set cli_auth_credentials_store = \"file\" in $codex_home/config.toml and run \`codex login\`"
 elif [ -n "$(find -H "$codex_home/auth.json" -maxdepth 0 \( -perm -g+r -o -perm -o+r \) 2>/dev/null)" ]; then
