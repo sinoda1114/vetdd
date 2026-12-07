@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # Clean install smoke (Phase 7): install.sh into an empty HOME, then one slice through the installed
 # copy only: setup-project, red and green through evidence.sh, the pre-commit hook, check-evidence,
-# judge-layout, and judge.sh with a fake codex. Nothing from the checkout runs after install.sh.
+# judge-layout, and judge.sh with a fake devin (the default judge, swe-2-1-high on Devin CLI). Nothing from
+# the checkout runs after install.sh.
 
 load test_helper
 
@@ -31,6 +32,21 @@ jq -n '{eval_id: "smoke", run_id: "r1", rubric_version: 6, labels: ["c1"],
   conditions_check: {applies: true, note: "none recorded"}, disagreements: []}' > "$out"
 FAKE
   chmod +x "$BATS_TEST_TMPDIR/fake/codex"
+  # A fake devin, logged in: it writes an export whose agent steps ran the requested model and prints the
+  # same verdict among other lines, as Devin's print mode does.
+  cat > "$BATS_TEST_TMPDIR/fake/devin" <<'FAKE'
+#!/bin/sh
+if [ "$1" = auth ]; then echo "Logged in (via Devin)."; exit 0; fi
+model=""; exp=""; prev=""
+for a in "$@"; do [ "$prev" = --model ] && model="$a"; [ "$prev" = --export ] && exp="$a"; prev="$a"; done
+printf '{"steps":[{"source":"agent","model_name":"%s"}]}\n' "$model" > "$exp"
+d="$(mktemp -d)"
+"$(dirname "$0")/codex" exec -o "$d/v.json" < /dev/null
+echo "Reading the rubric."
+cat "$d/v.json"
+rm -rf "$d"
+FAKE
+  chmod +x "$BATS_TEST_TMPDIR/fake/devin"
 }
 
 @test "a clean install runs one slice end to end through the installed copy" {
@@ -61,10 +77,11 @@ FAKE
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"$V/judge.sh"* ]]
 
-  # Only judge.sh gets the fake: evidence.sh records the names of VETDD_* variables it runs under.
-  VETDD_CODEX_BIN="$BATS_TEST_TMPDIR/fake/codex" run "$V/judge.sh" --rubric "$CLAUDE_CONFIG_DIR/skills/vetdd/references/final-judge-rubric.md" \
+  # Only judge.sh gets the fakes: evidence.sh records the names of VETDD_* variables it runs under.
+  VETDD_DEVIN_BIN="$BATS_TEST_TMPDIR/fake/devin" VETDD_CODEX_BIN="$BATS_TEST_TMPDIR/fake/codex" run "$V/judge.sh" --rubric "$CLAUDE_CONFIG_DIR/skills/vetdd/references/final-judge-rubric.md" \
     --candidates "$BATS_TEST_TMPDIR/judge/candidates" --out "$BATS_TEST_TMPDIR/judge/judge.json" \
     --eval-id smoke --run-id r1 --rubric-version 6
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(jq -r '.verdicts[0].verdict' "$BATS_TEST_TMPDIR/judge/judge.json")" = pass ]
+  [ "$(jq -r '.judge_engine + " " + .model' "$BATS_TEST_TMPDIR/judge/judge.json.meta.json")" = "devin swe-2-1-high" ]  || { cat "$BATS_TEST_TMPDIR/judge/judge.json.meta.json"; echo "$output"; false; }
 }

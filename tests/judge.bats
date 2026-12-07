@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
-# judge.sh: renders the judge prompt, runs codex read-only in a private copy of the candidates, checks the verdict.
-# The real codex is never called: VETDD_CODEX_BIN points to a fake, and a guard `codex` on PATH fails loudly.
+# judge.sh on Codex: renders the judge prompt, runs codex read-only in a private copy of the candidates, checks the verdict.
+# The judge here is the Codex fallback model, named directly (VETDD_MODEL_JUDGE), so judge.sh runs Codex
+# with no Devin step; the Devin judge and its fallback are in judge-devin.bats.
+# The real codex and devin are never called: VETDD_CODEX_BIN points to a fake, and guards on PATH fail loudly.
 
 load test_helper
 load helpers/eval_fixtures
@@ -21,7 +23,8 @@ setup() {
 
   mkdir -p "$BATS_TEST_TMPDIR/guard" "$BATS_TEST_TMPDIR/fake"
   printf '#!/bin/sh\necho "the real codex must not be called from tests" >&2\nexit 99\n' > "$BATS_TEST_TMPDIR/guard/codex"
-  chmod +x "$BATS_TEST_TMPDIR/guard/codex"
+  printf '#!/bin/sh\necho "the real devin must not be called from tests" >&2\nexit 99\n' > "$BATS_TEST_TMPDIR/guard/devin"
+  chmod +x "$BATS_TEST_TMPDIR/guard/codex" "$BATS_TEST_TMPDIR/guard/devin"
   export PATH="$BATS_TEST_TMPDIR/guard:$PATH"
 
   export FAKE_ARGS="$BATS_TEST_TMPDIR/fake/args.txt"
@@ -87,7 +90,9 @@ FAKE
   export VETDD_CODEX_BIN="$BATS_TEST_TMPDIR/fake/codex"
   # codex runs with an allowlisted environment: the fake's own variables are kept by name.
   export VETDD_JUDGE_KEEP_ENV="FAKE_LOGIN_ESC FAKE_VERSION_READS FAKE_ARGS FAKE_CODEX_VERSION FAKE_VERSION_NOISE FAKE_EDIT_RUBRIC FAKE_EXEC_FAIL FAKE_LOGGED_OUT FAKE_OLD_CODEX FAKE_REFRESH FAKE_REPLY FAKE_SEEN FAKE_SHIM FAKE_STDIN FAKE_USER_AUTH"
-  unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_EFFORT CODEX_HOME
+  unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT CODEX_HOME
+  # The Codex judge, named directly: judge.sh runs Codex with no Devin step (judge-devin.bats has those).
+  export VETDD_MODEL_JUDGE="$("$SCRIPTS/models.sh" judge-fallback)"
   # The user's file login (isolate_git set HOME to a private directory).
   mkdir -p "$HOME/.codex" && printf '{"token":"t"}\n' > "$HOME/.codex/auth.json"
 }

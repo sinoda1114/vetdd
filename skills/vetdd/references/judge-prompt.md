@@ -1,8 +1,8 @@
 # Judge prompt
 
-Rendered by `$VETDD/scripts/judge.sh` and sent to the judge on stdin. `{{...}}` slots are filled by the script; everything else is fixed text.
+Rendered by `$VETDD/scripts/judge.sh` and sent to the judge (on stdin to codex, as `--prompt-file` to devin). `{{...}}` slots are filled by the script; everything else is fixed text.
 
-What the judge can reach: `judge.sh` copies the label directories (`c1/`, `c2/`, ...) and the rubric into a fresh private temporary directory outside any repository and runs `codex exec -s read-only -C <that copy>`. The read-only sandbox stops writes, not reads: codex can read any absolute path the user can read on the machine, including the original run directory and `variants.json`, and nothing enforces that it does not. Keeping the judge away from them rests on three things: a relative path from the copy reaches only the copy and its private parent (the rendered prompt and the reply file), never the run directory; nothing in the copy may name the original path (in an A/B eval, whose run directory holds `variants.json`, `judge.sh` refuses the absolute paths of the run directory, the candidates directory, and the repository root; a final verdict has no label-to-variant map to hide, so it refuses none of them); and the prompt.
+What the judge can reach: `judge.sh` copies the label directories (`c1/`, `c2/`, ...) and the rubric into a fresh private temporary directory outside any repository and runs the judge with that copy as its working directory: `devin --sandbox` with edit, write, web, and MCP tools denied (the default, `swe-2-1-high`), or `codex exec -s read-only -C <that copy>` (the fallback, or a non-`swe-` model). Neither sandbox stops reads: the judge can read any absolute path the user can read on the machine, including the original run directory and `variants.json`, and nothing enforces that it does not (Devin's file-read tools do not honor `Read(...)` deny rules; only its shell sandbox does). Keeping the judge away from them rests on three things: a relative path from the copy reaches only the copy and its private parent (the rendered prompt and the reply file), never the run directory; nothing in the copy may name the original path (in an A/B eval, whose run directory holds `variants.json`, `judge.sh` refuses the absolute paths of the run directory, the candidates directory, and the repository root; a final verdict has no label-to-variant map to hide, so it refuses none of them); and the prompt.
 
 ```
 You are the judge for one evaluation. You grade artifacts against a rubric and report
@@ -54,10 +54,21 @@ eval_id: {{eval_id}}   run_id: {{run_id}}
 Return only the JSON object.
 ```
 
+The judge on Devin CLI (a `swe-` model) has no option that holds its reply to a schema, so `judge.sh` appends the block below to its prompt, with `{{schema}}` filled with `schemas/verdict.schema.json` verbatim: the same schema the Codex judge gets as `--output-schema`, so both judges get the same information. It fixes the shape of the reply only and adds nothing about how to grade.
+
+```
+Output contract: your final message is the JSON object alone, valid against the JSON Schema
+below: no Markdown fence, no text before or after it. Do not write or change any file; the
+object in your final message is your whole answer.
+
+{{schema}}
+```
+
 Rules for `judge.sh` when rendering:
 
 - `{{rubric}}` is the rubric file verbatim.
 - `{{conditions}}` is the agreed environment and run conditions, one per line, or "none recorded".
 - The candidates directory must already be sanitized by the caller (`$VETDD/scripts/sanitize-candidates.sh`): no model names, no worktree, branch, or variant names, no author self-assessment, no expected winner. `judge.sh` refuses to run (exit 4) if `$VETDD/scripts/check-blind.sh --profile judge` (with `--extra-words`) finds a hit in its private copy or in the conditions, `{{extra_layout}}`, `{{eval_id}}`, or `{{run_id}}`, or finds a symlink in the copy.
 - `check-verdict.sh` recomputes each label's verdict and the winner from the scores with the rules above and rejects a verdict that disagrees.
-- Model, effort, and the invocation itself are recorded in `judge.json.meta.json` by the script after the judge returns, with the path of the judge log, never in the prompt.
+- `{{schema}}` (the Devin block only) is `schemas/verdict.schema.json` verbatim.
+- Model, effort, the engine (`judge_engine`: `devin` or `codex`, with `fallback_reason` when Devin could not deliver), and the invocation itself are recorded in `judge.json.meta.json` by the script after the judge returns, with the path of the judge log, never in the prompt.

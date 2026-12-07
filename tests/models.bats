@@ -9,7 +9,42 @@ m() { "$SCRIPTS/models.sh" "$@"; }
   unset VETDD_MODEL_JUDGE
   run m judge
   [ "$status" -eq 0 ]
+  [ "$output" = "swe-2-1-high" ]
+}
+
+@test "the fallback judge defaults to gpt-6.2-sol, a Codex model" {
+  unset VETDD_MODEL_JUDGE_FALLBACK
+  run m judge-fallback
+  [ "$status" -eq 0 ]
   [ "$output" = "gpt-6.2-sol" ]
+  VETDD_MODEL_JUDGE_FALLBACK=gpt-6.2-astra run m judge-fallback
+  [ "$status" -eq 0 ]
+  [ "$output" = "gpt-6.2-astra" ]
+}
+
+@test "a Devin model name (swe-...) passes as the judge, and the judge stays outside the author family" {
+  local v
+  for v in swe-2-1-high swe-2-1-max SWE-2-1-high; do
+    VETDD_MODEL_JUDGE="$v" run m judge
+    [ "$status" -eq 0 ] || { echo "refused $v: $output"; false; }
+  done
+}
+
+@test "the fallback judge must run on Codex: an author-family or a Devin (swe-) model is refused" {
+  local v
+  for v in opus claude-fable-5-1 swe-2-1-high SWE-2-1-max '' 'gpt; id' -x; do
+    VETDD_MODEL_JUDGE_FALLBACK="$v" run m judge-fallback
+    [ "$status" -eq 2 ] || { echo "accepted [$v]: $output"; false; }
+  done
+}
+
+@test "--list shows the judge, the fallback judge, and the effort" {
+  unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT
+  run m --list
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qE '^judge +swe-2-1-high$'
+  printf '%s\n' "$output" | grep -qE '^judge-fallback +gpt-6.2-sol$'
+  printf '%s\n' "$output" | grep -qE '^judge-effort +high$'
 }
 
 @test "an environment override replaces the default for a known role" {
@@ -141,7 +176,7 @@ m() { "$SCRIPTS/models.sh" "$@"; }
   for s in "$BATS_TEST_TMPDIR/models.sh" "$BATS_TEST_TMPDIR/models-link.sh"; do
     run "$s" judge
     [ "$status" -eq 0 ] || { echo "$s: $output"; false; }
-    [ "$output" = "gpt-6.2-sol" ]
+    [ "$output" = "swe-2-1-high" ]
   done
   local mine theirs
   mine="$(sed -n 's/^VETDD_ALNUM=//p' "$SCRIPTS/models.sh")"

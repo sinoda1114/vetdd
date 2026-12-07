@@ -9,19 +9,25 @@
 #   refactorer    Claude subagent that refactors after the slices are green; never the author
 #   explorer      Claude subagent for read-only investigation
 #   arena-runner  Claude subagents that compete in an arena (comma-separated, one lane each)
-#   judge         Codex model for the final verdict (`codex exec -m`)
-#   judge-effort  reasoning effort passed to codex (`model_reasoning_effort`)
+#   judge           model for the final verdict. A name starting with swe- (any case) runs on Devin CLI
+#                   (`devin --model`); any other name runs on Codex (`codex exec -m`)
+#   judge-fallback  Codex model judge.sh falls back to when the Devin judge cannot deliver; never swe-
+#   judge-effort    reasoning effort passed to codex (`model_reasoning_effort`); a Devin model carries
+#                   its effort in its name (swe-2-1-high)
 #
-# The judge is always a different family from the author (principle 6).
+# The judge is always a different family from the author (principle 6): SWE-2.1 is Cognition's own
+# model and the fallback is OpenAI's, so neither is Claude.
+# Since 2026-12-07 the judge is swe-2-1-high on Devin CLI, with gpt-6.2-sol on Codex as the fallback.
 # Override any role with VETDD_MODEL_<ROLE> (dashes become underscores, upper case),
-# e.g. VETDD_MODEL_JUDGE=gpt-6.2-astra. Invalid overrides exit 2.
+# e.g. VETDD_MODEL_JUDGE=gpt-6.2-astra (Codex, no Devin step) or VETDD_MODEL_JUDGE_FALLBACK=gpt-6.2-astra.
+# Invalid overrides exit 2.
 
 set -euo pipefail
 # The ASCII letters and digits, spelled out (#50): the same list as lib/common.sh, which models.sh
 # does not read, so it runs alone (models.bats checks the two lists agree).
 VETDD_ALNUM=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 
-ROLES="author refactorer explorer arena-runner judge judge-effort"
+ROLES="author refactorer explorer arena-runner judge judge-fallback judge-effort"
 
 declare_default() {
   case "$1" in
@@ -29,7 +35,8 @@ declare_default() {
     refactorer)    echo "opus" ;;
     explorer)      echo "haiku" ;;
     arena-runner)  echo "opus,fable,sonnet" ;;
-    judge)         echo "gpt-6.2-sol" ;;
+    judge)         echo "swe-2-1-high" ;;
+    judge-fallback) echo "gpt-6.2-sol" ;;
     judge-effort)  echo "high" ;;
     *) return 1 ;;
   esac
@@ -54,6 +61,11 @@ is_claude() {
 
 # Author-side roles run through the Agent tool, whose `model` takes the Claude aliases below; the
 # judge must not be Claude. Together these keep author and judge in different families (principle 6).
+# is_devin: the judge engine for a model name; judge.sh tells them apart the same way.
+is_devin() {
+  case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in swe-*) return 0 ;; *) return 1 ;; esac
+}
+
 check_author() {
   case "$2" in
     opus|sonnet|haiku|fable) ;;
@@ -71,10 +83,13 @@ validate() {
       case "$value" in ""|,*|*,|*,,*|*[!A-Za-z0-9._:/,-]*) invalid "$role" "$value" ;; esac
       IFS=, read -r -a items <<< "$value"
       for item in "${items[@]}"; do check_author "$role" "$item"; done ;;
-    judge)
+    judge|judge-fallback)
       check_name "$role" "$value"
       if is_claude "$value"; then
-        echo "models.sh: judge must be a different model family from the authors, got $value" >&2; exit 2
+        echo "models.sh: $role must be a different model family from the authors, got $value" >&2; exit 2
+      fi
+      if [ "$role" = judge-fallback ] && is_devin "$value"; then
+        echo "models.sh: judge-fallback runs on Codex, so it cannot be a Devin model (swe-...), got $value" >&2; exit 2
       fi ;;
     author|refactorer|explorer) check_author "$role" "$value" ;;
     *) check_name "$role" "$value" ;;
@@ -97,7 +112,7 @@ case "${1:-}" in
   --list)
     for r in $ROLES; do
       model="$(lookup "$r")" || exit 2
-      printf '%-13s %s\n' "$r" "$model"
+      printf '%-14s %s\n' "$r" "$model"
     done ;;
   "") echo "usage: models.sh <role> | --list" >&2; exit 2 ;;
   *) lookup "$1" ;;
