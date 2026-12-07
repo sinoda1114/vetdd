@@ -8,15 +8,16 @@
 # an array of diagnostics, an object inside the verdict) is ever a candidate; a valid object is a
 # candidate. A span that is not valid JSON (prose such as `[progress: ... ]` or `Scores ["c1 is 2]`,
 # whose unpaired quote would shift the string tracking) is not consumed: the scan goes on one byte
-# later, inside it. The last candidate wins and is printed verbatim. Input past 1 MiB is cut to its
-# last 1 MiB (the verdict is the reply's end). The work is bounded, so a hostile output (closed but
+# later, inside it. The last candidate wins and is printed verbatim. Input past 1 MiB yields no
+# object (return 1: the judge falls back): a cut would lose where an array opened, and its elements
+# would read as top-level objects. The work is bounded, so a hostile output (closed but
 # invalid nested brackets make every start scan to the end) cannot make it run for long: past 20
 # million bytes walked, 8 MiB decoded, or 500 brackets that never close, it gives up and returns 1
 # (no object: the judge falls back), never an object found before the end.
 vetdd_last_json_object() {
   perl -MJSON::PP -e '
     local $/; my $s = <STDIN>; $s = "" unless defined $s; my $max = 1 << 20;
-    $s = substr($s, -$max) if length($s) > $max;
+    exit 1 if length($s) > $max;
     my ($n, $i, $best, $open, $walked, $decoded) = (length $s, 0, undef, 0, 0, 0);
     my $json = JSON::PP->new;
     while ($i < $n) {

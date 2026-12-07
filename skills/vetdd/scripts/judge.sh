@@ -27,7 +27,7 @@
 # while devin runs; a change to it stops the run (exit 3). The executable is resolved to an absolute path first
 # (VETDD_DEVIN_BIN overrides it; tests use a fake) and starts in a process group of its own, killed with
 # whatever is left in it when devin returns, sent TERM and then KILL after 5 seconds on a timeout, and by the EXIT trap (INT and TERM exit
-# through it) before the trees go. It runs with --sandbox --permission-mode autonomous
+# through it) before the trees go. It runs with --sandbox --permission-mode normal
 # --respect-workspace-trust false --process-model in-process -p and an allowlisted environment (as
 # codex's, below): HOME an empty private directory; XDG_CONFIG_HOME a private one holding a
 # devin/config.json made here (only devin.org_id taken from the user's
@@ -200,7 +200,11 @@ if ! vetdd_is_devin_model "$model" && [ "$judge_fallback" = none ]; then
 fi
 if vetdd_is_devin_model "$model"; then
   engine=devin
-  fallback_model="$("$here/models.sh" judge-fallback)" || die "invalid VETDD_MODEL_JUDGE_FALLBACK"
+  # The codex model is resolved only when codex may run: with none it is never used, so a stale
+  # VETDD_MODEL_JUDGE_FALLBACK cannot stop a run that only Devin may judge.
+  if [ "$judge_fallback" = codex ]; then
+    fallback_model="$("$here/models.sh" judge-fallback)" || die "invalid VETDD_MODEL_JUDGE_FALLBACK"
+  fi
   devin_timeout="${VETDD_DEVIN_TIMEOUT:-1200}"
   case "$devin_timeout" in ""|*[!0-9]*|0*) die "VETDD_DEVIN_TIMEOUT must be a positive whole number of seconds (got '$(printf '%s' "$devin_timeout" | vetdd_printable)')" ;; esac
 fi
@@ -319,12 +323,14 @@ keep_login() {
 # The private directories, removed on exit (codex's after its login is written back).
 # A devin still running (an interrupt, a TERM from the caller) is stopped first, so it never writes
 # into a directory being removed or into the next run's log. INT and TERM exit through the EXIT trap.
-priv=""; work=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
+# Every name the cleanup reads is set here, before the traps: a value from the caller's environment
+# (jdir=...) never names a directory the cleanup changes.
+priv=""; work=""; jdir=""; d_work_ro=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 cleanup() {
   vetdd_devin_remove
   [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }
-  # The judge input is read-only while devin runs: write back first.
-  [ -z "$work" ] || { chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; }
+  # The judge input was read-only only while devin ran; vetdd_devin_remove gave the write bit back.
+  [ -z "$work" ] || rm -rf "$work"
 }
 trap cleanup EXIT
 trap 'exit 130' INT

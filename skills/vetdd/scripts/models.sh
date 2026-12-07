@@ -18,6 +18,11 @@
 # The judge is always a different family from the author (principle 6): SWE-2.1 is Cognition's own
 # model and the fallback is OpenAI's, so neither is Claude.
 # Since 2026-12-07 the judge is swe-2-1-high on Devin CLI, with gpt-6.2-sol on Codex as the fallback.
+# This default sends the judge input to Cognition when no --model is given, including from a command
+# written before 2026-12-07, when the default sent it to OpenAI only. Making Devin the default was the
+# maintainer's choice (Codex is now the fallback only). Whether a user agreed to Cognition is not
+# recorded anywhere this script can read, so it does not check one; SKILL.md Q4 asks the user first.
+# A user who agreed to OpenAI only keeps that with VETDD_MODEL_JUDGE=gpt-6.2-sol.
 # Override any role with VETDD_MODEL_<ROLE> (dashes become underscores, upper case),
 # e.g. VETDD_MODEL_JUDGE=gpt-6.2-astra (Codex, no Devin step) or VETDD_MODEL_JUDGE_FALLBACK=gpt-6.2-astra.
 # Invalid overrides exit 2.

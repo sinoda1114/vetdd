@@ -66,9 +66,12 @@ vetdd_devin_org_id() {
 # write it tries fails); subagents are off (one could run on a model the organization picks, which the
 # export check does not see) with their model pinned to the judge's anyway; and the shell sandbox's
 # network allows only a domain that does not exist and denies every other. No Read(...) deny is listed:
-# Devin's file-read tools do not honor them (only its shell sandbox does). Under --permission-mode
-# autonomous a tool on neither list is approved, so the deny list is what holds; a tool added in a
-# later Devin version is not denied, and the manifest check below still catches a changed copy.
+# Devin's file-read tools do not honor them (only its shell sandbox does). devin runs with
+# --permission-mode normal: a tool on neither list needs an approval, which a non-interactive run
+# cannot give, so the allow list is what holds and a tool added in a later Devin version is not
+# approved (autonomous would approve it). Measured on devin 3000.16.16 (2026-12-07): with this config,
+# --sandbox, and normal mode, reads work, writes inside and outside the copy are refused by a deny
+# rule, and devin exits 0. The manifest check below still catches a changed copy.
 vetdd_devin_config() {
   jq -n --arg org "$1" --arg model "$2" '{version: 1}
     + (if $org == "" then {} else {devin: {org_id: $org}} end)
@@ -138,16 +141,25 @@ vetdd_devin_stop() {
   fi
   # The group outlives its leader while a member (a child that ignored TERM) is alive.
   [ -z "${d_pgid:-}" ] || kill -KILL -- "-$d_pgid" 2>/dev/null
-  [ -z "${d_wpid:-}" ] || { kill "$d_wpid" 2>/dev/null; d_wpid=""; }
+  [ -z "${d_wpid:-}" ] || { kill "$d_wpid" 2>/dev/null; wait "$d_wpid" 2>/dev/null; d_wpid=""; }
 }
 
-# d_cred_values <credentials file>...: the values of devin's credentials files, one per line: every
-# value of a key = value line (a "basic" or 'literal' TOML string, or a bare value) of 12 bytes or more,
-# but not a URL (a server address is not a secret). Nothing when none can be read.
+# d_cred_values <credentials file>...: the values of devin's credentials files, one per line, of 12
+# bytes or more, but not a URL (a server address is not a secret). Every TOML string anywhere in the
+# file is taken (multi-line, basic "...", and literal '...', so a value in an inline table, an array,
+# or a quoted key too), and every bare value after an "=" up to a space, comma, or bracket. Taking too
+# much only adds values to match. Nothing when none can be read.
 d_cred_values() {
-  perl -ne 'if (/^\s*[A-Za-z0-9_.-]+\s*=\s*(?:"((?:\\.|[^"\\])*)"|'"'"'([^'"'"']*)'"'"'|([^\s#]+))/) {
-      my $v = defined $1 ? $1 : defined $2 ? $2 : $3;
-      print "$v\n" if length($v) >= 12 && $v !~ m{^https?://}i }' "$@" 2>/dev/null
+  perl -e '
+    for my $f (@ARGV) {
+      open(my $h, "<", $f) or next; local $/; my $s = <$h>; next unless defined $s; my @v;
+      $s =~ s{"""\n?(.*?)"""}{push @v, $1; " "}gse;
+      $s =~ s{\x27\x27\x27\n?(.*?)\x27\x27\x27}{push @v, $1; " "}gse;
+      $s =~ s{"((?:\\.|[^"\\\n])*)"}{push @v, $1; " "}ge;
+      $s =~ s{\x27([^\x27\n]*)\x27}{push @v, $1; " "}ge;
+      push @v, $1 while $s =~ /=[ \t]*([^\s,\[\]{}#"\x27]+)/g;
+      for (@v) { s/^\s+|\s+$//g; print "$_\n" if length($_) >= 12 && !m{^https?://}i && !/\n/ }
+    }' "$@" 2>/dev/null
 }
 
 # d_cred_keys <credentials file>: the keys of its key = value lines, sorted.
@@ -157,13 +169,14 @@ d_cred_keys() {
 
 # vetdd_devin_keep_login: a token devin refreshed comes back as a file in place of the link (written
 # aside, then renamed): write it back to the user's credentials, or they keep the spent token. Only
-# when the user's file is as it was at the start, only a file that reads as a login (the same keys as
-# the user's, and a value to check), and atomically (a private file beside the link's target, renamed
+# when the user's file is as it was at the start, only a file that reads as a login (every key of the
+# user's, and a value to check), and atomically (a private file beside the link's target, renamed
 # over it), as judge.sh's keep_login does for codex.
 vetdd_devin_keep_login() {
   local l="${d_root:-}/data/devin/credentials.toml" t="${d_cred:-}" n=0 x tmpd=""
   [ -n "${d_root:-}" ] && [ -f "$l" ] && [ ! -L "$l" ] && [ -s "$l" ] || return 0
-  if [ -z "$(d_cred_values "$l")" ] || [ "$(d_cred_keys "$l")" != "$(d_cred_keys "$t")" ]; then
+  # A login keeps every key of the user's file; a refresh may add one (an expiry).
+  if [ -z "$(d_cred_values "$l")" ] || [ -n "$(comm -23 <(d_cred_keys "$t") <(d_cred_keys "$l"))" ]; then
     printf 'judge.sh: devin left something in place of its login that does not read as one; your credentials were kept\n' >&2
     return 0
   fi
@@ -184,7 +197,9 @@ vetdd_devin_remove() {
   vetdd_devin_keep_login
   if [ -n "${dws:-}" ]; then chmod -R u+w "$dws" 2>/dev/null; rm -rf "$dws"; dws=""; fi
   if [ -n "${dpriv:-}" ]; then chmod -R u+w "$dpriv" 2>/dev/null; rm -rf "$dpriv"; dpriv=""; fi
-  [ -z "${jdir:-}" ] || [ ! -d "$jdir" ] || chmod -R u+w "$jdir" 2>/dev/null
+  # Only the judge input this run made read-only ($d_work_ro is set while it is), never a path a
+  # caller's environment named.
+  if [ -n "${d_work_ro:-}" ] && [ -n "${work:-}" ]; then chmod -R u+w "$work" 2>/dev/null; d_work_ro=""; fi
 }
 
 # d_run_limited <seconds> <stdout file> <stderr file> <devin args>...: devin in its copy with the
@@ -199,7 +214,9 @@ d_run_limited() {
   ( cd "$d_ws" && clear_devin_env && exec "$d_perl" -e 'setpgrp(0, 0); exec @ARGV or exit 127' "$d_path" "$@" ) \
     < /dev/null > "$d_o" 2>> "$d_e" 3>&- &
   d_pid=$!; d_pgid=$d_pid
-  ( trap 'kill "$d_s" 2>/dev/null; exit 0' TERM
+  # On TERM the watchdog stops every job of its own (its sleep, even one whose pid is not stored yet
+  # when TERM arrives) before it exits, so no sleep is left behind.
+  ( trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
     sleep "$d_limit" & d_s=$!; wait "$d_s"
     kill -0 "$d_pid" 2>/dev/null || exit 0
     : > "$d_root/timed-out"; kill -TERM -- "-$d_pgid" 2>/dev/null; kill -TERM "$d_pid" 2>/dev/null
@@ -211,7 +228,6 @@ d_run_limited() {
   d_pid=""
   vetdd_devin_stop
   d_pgid=""
-  wait "$d_wpid" 2>/dev/null
   return "$d_rc"
 }
 
@@ -219,7 +235,8 @@ d_run_limited() {
 # those of a file devin wrote in place of the link (a refreshed token). Both sides are compared as
 # written and with everything but letters and digits taken out and letters lower-cased, so a value
 # spaced apart or split by punctuation is found too. The secret check matches shapes, and this token's
-# shape is not known. (A value re-encoded, base64 or reversed, is not found: see README.)
+# shape is not known. JSON escapes in the reply are decoded first. (A value re-encoded otherwise,
+# base64 or reversed, is not found: see README.)
 d_has_cred() {
   { cat "$d_root/cred-values" 2>/dev/null
     [ ! -f "$d_root/data/devin/credentials.toml" ] || [ -L "$d_root/data/devin/credentials.toml" ] \
@@ -227,11 +244,22 @@ d_has_cred() {
   perl -e '
     open(my $v, "<", shift) or exit 2; my @vals = grep { length } map { chomp; $_ } <$v>;
     local $/; open(my $f, "<", shift) or exit 1; my $t = <$f>; $t = "" unless defined $t;
-    (my $nt = lc $t) =~ s/[^a-z0-9]//g;
+    # The text as written and with its JSON escapes decoded (t, \/, \n ...), up to three times
+    # over, so a value spelled in escapes is found as the reply would be read.
+    my @texts = ($t); my $d = $t;
+    for (1 .. 3) {
+      my $e = $d;
+      $e =~ s/\\u([0-9a-fA-F]{4})/my $c = hex $1; $c < 256 ? chr($c) : " "/ge;
+      $e =~ s/\\(["\\\/])/$1/g; $e =~ s/\\[bfnrt]/ /g;
+      last if $e eq $d; push @texts, $e; $d = $e;
+    }
     for my $x (@vals) {
-      exit 0 if index($t, $x) >= 0;
       (my $nx = lc $x) =~ s/[^a-z0-9]//g;
-      exit 0 if length($nx) >= 12 && index($nt, $nx) >= 0;
+      for my $s (@texts) {
+        exit 0 if index($s, $x) >= 0;
+        (my $ns = lc $s) =~ s/[^a-z0-9]//g;
+        exit 0 if length($nx) >= 12 && index($ns, $nx) >= 0;
+      }
     }
     exit 1' "$d_root/cred-values.now" "$1"
 }
@@ -289,7 +317,7 @@ d_refuse_workspace() {
 vetdd_devin_judge() {
   d_bin="${VETDD_DEVIN_BIN:-devin}"
   d_path="$(vetdd_abs_exe "$d_bin")" \
-    || { fallback_reason="devin CLI not found as an executable file ($(printf '%s' "$d_bin" | vetdd_printable)); install it and run \`devin auth login\`, or set VETDD_DEVIN_BIN"; return 1; }
+    || { fallback_reason="devin CLI not found as an executable file ($(printf '%s' "${d_bin##*/}" | vetdd_printable)); install it and run \`devin auth login\`, or set VETDD_DEVIN_BIN"; return 1; }
   d_perl="$(vetdd_abs_exe perl)" || { fallback_reason="perl not found (judge.sh starts devin in a process group of its own with it)"; return 1; }
   [ -n "${HOME:-}" ] || { fallback_reason="HOME is not set, so devin's config and login cannot be found"; return 1; }
   d_cred="$(vetdd_abs_dir "${XDG_DATA_HOME:-$HOME/.local/share}/devin/credentials.toml")"
@@ -342,19 +370,22 @@ vetdd_devin_judge() {
   devin_version="$(head -n 1 "$d_root/version.out" 2>/dev/null | vetdd_printable)"
   # Read-only from here, and a manifest of the copy as devin gets it: the mode bits only slow a judge
   # down (the owner can undo them), so the manifest after the run is what decides. The codex
-  # fallback's input is read-only and checked the same way: a judge that reached it would steer codex.
-  chmod -R a-w "$d_ws" "$jdir" || die "cannot make devin's workspace read-only" 1
+  # fallback's whole input, $work (its copy and the prompt it reads on stdin), is read-only and
+  # checked the same way: a judge that reached it would steer codex. Nothing is added to $work during
+  # the run; the reply is written there after the check.
+  d_work_ro=1
+  chmod -R a-w "$d_ws" "$work" || die "cannot make devin's workspace read-only" 1
   vetdd_devin_manifest "$d_ws" > "$d_root/manifest.before" 2>/dev/null || rm -f "$d_root/manifest.before"
-  vetdd_devin_manifest "$jdir" > "$d_root/jdir.before" 2>/dev/null || rm -f "$d_root/jdir.before"
+  vetdd_devin_manifest "$work" > "$d_root/jdir.before" 2>/dev/null || rm -f "$d_root/jdir.before"
   printf '=== devin judge (%s) ===\n' "$model" >> "$log"
   d_rc=0
   d_run_limited "$devin_timeout" "$d_root/out.txt" "$d_root/err.txt" --model "$model" --sandbox \
-    --permission-mode autonomous --respect-workspace-trust false --process-model in-process \
+    --permission-mode normal --respect-workspace-trust false --process-model in-process \
     --export "$d_root/export.json" --prompt-file "$d_root/prompt.txt" -p || d_rc=$?
   printf 'devin exit: %s\n' "$d_rc" >> "$log"
   vetdd_devin_manifest "$d_ws" > "$d_root/manifest.after" 2>/dev/null || rm -f "$d_root/manifest.after"
-  vetdd_devin_manifest "$jdir" > "$d_root/jdir.after" 2>/dev/null || rm -f "$d_root/jdir.after"
-  chmod -R u+w "$jdir" 2>/dev/null
+  vetdd_devin_manifest "$work" > "$d_root/jdir.after" 2>/dev/null || rm -f "$d_root/jdir.after"
+  chmod -R u+w "$work" 2>/dev/null; d_work_ro=""
   # A changed judge input is no fallback case: codex would grade what the failed judge changed.
   [ "$(d_compare_manifests "$d_root/jdir.before" "$d_root/jdir.after")" = match ] \
     || die "the judge input (the codex fallback's copy) changed while devin ran, or could not be checked; the run is stopped" 3
@@ -381,6 +412,9 @@ vetdd_devin_judge() {
     || { fallback_reason="devin's agent steps ran $(printf '%s' "$d_names" | vetdd_printable), not only the requested model $model"; return 1; }
   vetdd_last_json_object "$d_root/out.txt" > "$work/reply.json" \
     || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's output"; return 1; }
+  # A match exits 8 rather than falling back, whatever the value (a non-secret one such as an e-mail
+  # address included): a reply that quotes the login file shows the judge read it, as a candidate
+  # steered it to; stopping is the safe side, and the key names a token sits under are not known.
   if d_has_cred "$work/reply.json"; then
     rm -f "$work/reply.json"
     die "the judge's reply quotes devin's own credentials; it was not written to $out, and nothing of it was kept" 8
