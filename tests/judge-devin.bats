@@ -58,6 +58,9 @@ pwd > "$d/seen.pwd"
 find . | sort > "$d/seen.tree"
 ls -A "$HOME" > "$d/seen.home_ls" 2>&1
 cp "$XDG_CONFIG_HOME/devin/config.json" "$d/seen.config" 2>/dev/null
+(cd "$XDG_DATA_HOME" && find . | sort) > "$d/seen.data_tree" 2>&1
+readlink "$XDG_DATA_HOME/devin/credentials.toml" > "$d/seen.cred_link" 2>&1
+ls -ld ../* > "$d/seen.parent_ls" 2>&1
 model=""; export=""; pf=""; prev=""
 for a in "$@"; do
   [ "$prev" = --model ] && model="$a"
@@ -69,8 +72,13 @@ done
 echo "devin progress line" >&2
 case "$mode" in
   fail) echo "devin: simulated failure" >&2; exit 1 ;;
-  timeout) exec sleep 30 ;;
+  timeout) echo $$ > "$d/seen.pid"; exec sleep 30 ;;
   empty) exit 0 ;;
+  write)
+    # A judge steered by a candidate tries to change what it grades, and what grades it.
+    { echo '## 9. planted' >> rubric.md && echo "rubric written"; } > "$d/seen.write" 2>&1
+    { touch ./planted && echo "file created"; } >> "$d/seen.write" 2>&1
+    { mkdir .devin && echo "devin dir created"; } >> "$d/seen.write" 2>&1 ;;
 esac
 named="$model"
 [ "$mode" != mismatch ] || named="swe-1-5"
@@ -80,6 +88,12 @@ else
   printf '{"steps":[{"source":"user","model_name":null},{"source":"agent","model_name":"%s"},{"source":"agent","model_name":"%s"}]}\n' "$model" "$named" > "$export"
 fi
 [ "$mode" != nojson ] || { echo "I looked at the files and they seem fine {mostly}."; exit 0; }
+if [ "$mode" = secretout ]; then
+  printf 'I read a key: %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789
+fi
+if [ "$mode" = arraytail ]; then
+  cat "$d/reply.json"; echo 'diagnostics: [{"note": "a"}, {"note": "b"}] and [1, [2]]'; exit 0
+fi
 if [ "$mode" = oneline ]; then
   printf 'Verdict: %s\n' "$(jq -c . "$d/reply.json")"; exit 0
 fi
@@ -211,7 +225,7 @@ expect_fallback() {
   [ "$status" -ne 0 ]
 }
 
-@test "devin runs isolated: empty HOME, a generated config, the real login store, a private TMPDIR, no caller variables" {
+@test "devin runs isolated: empty HOME, a generated config, a private login store, a private TMPDIR, no caller variables" {
   export CALLER_SECRET=leak-me
   export DEVIN_PERMISSION_MODE=dangerous
   run judge
@@ -220,7 +234,7 @@ expect_fallback() {
   home="$(sed -n 's/^HOME=//p' "$e")"
   [ -n "$home" ] && [ "$home" != "$HOME" ]
   [ -z "$(cat "$D/seen.home_ls")" ]
-  grep -qx "XDG_DATA_HOME=$HOME/.local/share" "$e"
+  ! grep -qx "XDG_DATA_HOME=$HOME/.local/share" "$e" || false  # private now (r1 test below)
   local cfgdir tmp
   cfgdir="$(sed -n 's/^XDG_CONFIG_HOME=//p' "$e")"
   [ -n "$cfgdir" ] && [ "$cfgdir" != "$HOME/.config" ]
@@ -242,7 +256,7 @@ expect_fallback() {
            mcp_read_resource browser_preview read_page_content 'Fetch(https://*)' 'Fetch(http://*)' 'Fetch(domain:*)'; do
     jq -e --arg d "$d" '.permissions.deny | index($d)' "$c" >/dev/null || { echo "deny lacks $d"; false; }
   done
-  [ "$(jq -c '.sandbox' "$c")" = '{"allowed_domains":["no-network.invalid"],"network_mode":"limited"}' ]
+  [ "$(jq -c '.sandbox' "$c")" = '{"allowed_domains":["no-network.invalid"],"denied_domains":["*"],"network_mode":"limited"}' ]
   # The login check ran isolated too.
   [ "$(sed -n 's/^HOME=//p' "$D/seen.auth_env")" != "$HOME" ]
   ! grep -q '^CALLER_SECRET=' "$D/seen.auth_env" || false
@@ -381,4 +395,149 @@ expect_fallback() {
     [ "$status" -eq 2 ] || { echo "$n: $output"; false; }
   done
   [ ! -e "$D/seen.args" ]
+}
+
+# --- Review round 1 (2026-12-07): the gate's findings on the Devin judge ---
+
+@test "r1: devin's workspace is read-only: a judge cannot change the rubric, add files, or plant .devin/, and the verdict is checked against the rubric it was given" {
+  echo write > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  if grep -q 'rubric written\|file created\|devin dir created' "$D/seen.write"; then cat "$D/seen.write"; false; fi
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+  # The rubric the judge was given is still the one hashed.
+  [ "$(jq -r '.rubric_sha256' "$OUT.meta.json")" = "$(sha256_of "$RUBRIC")" ]
+}
+
+@test "r1: devin's workspace is a copy of its own: nothing of devin's (its output, its prompt) sits beside it, and the private directories are removed after a read-only run" {
+  export TMPDIR="$BATS_TEST_TMPDIR/tmpx"
+  mkdir -p "$TMPDIR"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # Beside the copy: nothing but the copy itself.
+  [ "$(awk '{print $NF}' "$D/seen.parent_ls" | sed 's|.*/||')" = judge ]
+  local tmp; tmp="$(sed -n 's/^TMPDIR=//p' "$D/seen.env")"
+  [ ! -e "$tmp" ]
+  [ -z "$(ls -A "$TMPDIR")" ] || { ls -la "$TMPDIR"; false; }
+}
+
+@test "r1: devin's XDG_DATA_HOME is private and holds only a link to the user's credentials.toml" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local data; data="$(sed -n 's/^XDG_DATA_HOME=//p' "$D/seen.env")"
+  [ -n "$data" ] && [ "$data" != "$HOME/.local/share" ]
+  [ "$(cat "$D/seen.data_tree")" = "$(printf '%s\n' . ./devin ./devin/credentials.toml)" ]
+  [ "$(cat "$D/seen.cred_link")" = "$HOME/.local/share/devin/credentials.toml" ]
+}
+
+@test "r1: without the user's credentials.toml, devin counts as not logged in and the judge falls back" {
+  rm "$HOME/.local/share/devin/credentials.toml"
+  run judge
+  expect_fallback "credentials"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r1: the generated config turns subagents off, pins the subagent model, and denies every domain" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local c="$D/seen.config"
+  [ "$(jq -r '.subagents_enabled' "$c")" = false ]
+  [ "$(jq -r '.agent.subagent_model' "$c")" = swe-2-1-high ]
+  [ "$(jq -c '.sandbox.denied_domains' "$c")" = '["*"]' ]
+  [ "$(jq -c '.sandbox.allowed_domains' "$c")" = '["no-network.invalid"]' ]
+}
+
+@test "r1: a user config written as JSONC (comments, trailing commas) still lends its org id" {
+  cat > "$HOME/.config/devin/config.json" <<'JSONC'
+{
+  // the org this machine signs in to
+  "devin": { "org_id": "org-jsonc-9", }, /* a block comment */
+  "note": "keep // and /* inside strings",
+}
+JSONC
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.devin.org_id' "$D/seen.config")" = org-jsonc-9 ]
+}
+
+@test "r1: a relative VETDD_DEVIN_BIN runs the binary that was checked, though devin starts in the copy" {
+  cd "$BATS_TEST_TMPDIR"
+  VETDD_DEVIN_BIN=fakedevin/devin run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r1: a project setting of Devin's (.devin, .agents, a dangling link too) above the workspace stops devin; the judge falls back" {
+  local t="$BATS_TEST_TMPDIR/tmpd"
+  mkdir -p "$t"
+  ln -s "$BATS_TEST_TMPDIR/nowhere" "$t/.agents"
+  TMPDIR="$t" run judge
+  expect_fallback ".agents"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r1: VETDD_JUDGE_FALLBACK=none: when Devin cannot deliver, the run stops blocked (exit 3) and nothing goes to codex" {
+  echo fail > "$D/mode"
+  VETDD_JUDGE_FALLBACK=none run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+  [[ "$output" == *"exited 1"* ]]
+  [[ "$output" == *"VETDD_JUDGE_FALLBACK=none"* ]]
+  VETDD_JUDGE_FALLBACK=bogus run judge
+  [ "$status" -eq 2 ]
+}
+
+@test "r1: devin's raw output and export are not kept in .vetdd/ when they hold a secret; a clean run keeps no export there either" {
+  echo secretout > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  ! grep -q 'ghp_' "$LOG" || false
+  [[ "$output" != *ghp_* ]]
+  [ -z "$(ls "$PROJ/.vetdd/judge-logs" | grep -v '\.log$')" ] || { ls "$PROJ/.vetdd/judge-logs"; false; }
+}
+
+@test "r1: a stale devin export beside the log from an earlier run is removed" {
+  mkdir -p "$PROJ/.vetdd/judge-logs"
+  echo '{}' > "${LOG%.log}.devin-export.json"
+  run judge --model gpt-6.2-astra
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -e "${LOG%.log}.devin-export.json" ]
+}
+
+@test "r1: objects inside a JSON array after the verdict are not taken as the verdict" {
+  echo arraytail > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -S . "$OUT")" = "$(jq -S . "$D/reply.json")" ]
+}
+
+@test "r1: an object nested in an array is never a candidate of vetdd_last_json_object" {
+  source "$SCRIPTS/lib/json-extract.sh"
+  printf '{"v": 1}\n[{"w": 2}]\n' > "$BATS_TEST_TMPDIR/arr.txt"
+  run vetdd_last_json_object "$BATS_TEST_TMPDIR/arr.txt"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c .)" = '{"v":1}' ]
+}
+
+@test "r1: a TERM to judge.sh stops devin before the private directories go" {
+  echo timeout > "$D/mode"
+  "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" \
+    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1 > /dev/null 2>&1 3>&- &
+  local jpid=$! i=0
+  while [ ! -s "$D/seen.pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -s "$D/seen.pid" ]
+  kill -TERM "$jpid"
+  wait "$jpid" || true
+  sleep 0.5
+  if kill -0 "$(cat "$D/seen.pid")" 2>/dev/null; then kill -KILL "$(cat "$D/seen.pid")"; false; fi
+}
+
+@test "r1: models.sh and lib/devin-judge.sh tell a Devin model the same way" {
+  source "$SCRIPTS/lib/devin-judge.sh"
+  local v lib m
+  for v in swe-2-1-high SWE-2-1-max swe- swe2 gpt-6.2-sol xswe-1 s-we; do
+    vetdd_is_devin_model "$v" && lib=1 || lib=0
+    VETDD_MODEL_JUDGE_FALLBACK="$v" "$SCRIPTS/models.sh" judge-fallback >/dev/null 2>&1 && m=0 || m=1
+    [ "$lib" = "$m" ] || { echo "$v: lib $lib models.sh $m"; false; }
+  done
 }

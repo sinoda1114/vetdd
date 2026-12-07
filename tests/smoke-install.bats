@@ -32,7 +32,7 @@ jq -n '{eval_id: "smoke", run_id: "r1", rubric_version: 6, labels: ["c1"],
   conditions_check: {applies: true, note: "none recorded"}, disagreements: []}' > "$out"
 FAKE
   chmod +x "$BATS_TEST_TMPDIR/fake/codex"
-  # A fake devin, logged in: it writes an export whose agent steps ran the requested model and prints the
+  # A fake devin, logged in (judge.sh lends it only the credentials file): it writes an export whose agent steps ran the requested model and prints the
   # same verdict among other lines, as Devin's print mode does.
   cat > "$BATS_TEST_TMPDIR/fake/devin" <<'FAKE'
 #!/bin/sh
@@ -47,6 +47,7 @@ cat "$d/v.json"
 rm -rf "$d"
 FAKE
   chmod +x "$BATS_TEST_TMPDIR/fake/devin"
+  mkdir -p "$HOME/.local/share/devin" && printf 'token = "t"\n' > "$HOME/.local/share/devin/credentials.toml"
 }
 
 @test "a clean install runs one slice end to end through the installed copy" {
