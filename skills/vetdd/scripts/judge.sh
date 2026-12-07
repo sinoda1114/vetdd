@@ -106,10 +106,12 @@ set -u
 unset CDPATH
 
 # Set when the Devin judge could not deliver and codex runs in its place (lib/devin-judge.sh).
-fallback_reason=""; fallback_from=""; model=""
+# codex_judging is set only while the codex fallback judges (its preflight and exec): a local step
+# that fails after it delivered is not reported as codex failing.
+fallback_reason=""; fallback_from=""; model=""; codex_judging=""
 die() {
   local msg="$1" code="${2:-2}"
-  if [ -n "$fallback_from" ] && { [ "$code" = 1 ] || [ "$code" = 3 ] || [ "$code" = 6 ]; }; then
+  if [ -n "$fallback_from" ] && [ -n "$codex_judging" ] && { [ "$code" = 1 ] || [ "$code" = 3 ] || [ "$code" = 6 ]; }; then
     msg="the Devin judge ($fallback_from) could not deliver ($fallback_reason), and the Codex fallback ($model) failed too: $msg"
   fi
   printf 'judge.sh: %s\n' "$msg" >&2
@@ -518,7 +520,8 @@ render_block 1 > "$work/prompt.txt" || die "cannot render references/judge-promp
 
 invoked_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 mkdir -p "${log%/*}" || die "cannot create ${log%/*}" 1
-: > "$log" || die "cannot write $log" 1
+# Owner-only: the log may hold what the judge read.
+( umask 077 && rm -f "$log" && : > "$log" ) || die "cannot write $log" 1
 # An earlier version kept devin's export beside the log; one left from an earlier run is not this one's.
 rm -f "${final_log%.log}.devin-export.json"
 if [ "$engine" = devin ]; then
@@ -541,6 +544,7 @@ if [ "$engine" = devin ]; then
   fi
 fi
 if [ "$engine" = codex ]; then
+  codex_judging=1
   codex_preflight
   # HOME is the private, empty home: codex finds personal skills under ~/.agents/skills. The judge's shell
   # gets the core variables only (HOME, PATH, USER, ...): CODEX_HOME and the caller's own stay out.
@@ -556,6 +560,7 @@ if [ "$engine" = codex ]; then
     grep -v 'rmcp::transport' "$log" | tail -n 5 | vetdd_printable >&2
     die "codex exec failed (exit $rc); full output in $log. codex runs with an allowlisted environment (PATH, locale, proxy, SSL_CERT_FILE, CODEX_CA_CERTIFICATE): if it needs another variable of yours, name it in VETDD_JUDGE_KEEP_ENV" 6
   fi
+  codex_judging=""
 fi
 
 # The reply may quote what the judge read, and a candidate's text can steer it to a file outside the
@@ -568,7 +573,7 @@ if [ -n "$reply_hits" ]; then
   printf '%s\n' "$reply_hits" | vetdd_printable >&2
   # Keep the reply beside the log (gitignored, outside the run directory) so a human can read it.
   held="${final_log%.log}.reply.json"
-  cp "$work/reply.json" "$held" || die "cannot keep the reply at $held" 1
+  ( umask 077 && rm -f "$held" && cp "$work/reply.json" "$held" ) || die "cannot keep the reply at $held" 1
   die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held) locally: if the hit only quotes test data you allowed, copy the reply to $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version; otherwise treat the run as blocked" 8
 fi
 
@@ -578,13 +583,11 @@ fi
 # "_", and "-" end a run, so a long path or identifier with separators passes too. This narrows the
 # limit in README (the judge can read outside its copy); it does not close it: a secret re-encoded
 # otherwise (spaced, reversed, short pieces) still passes. An OS sandbox for devin's reads is not used.
-enc_hits="$(perl -ne 'while (/([A-Za-z0-9+]{40,}={0,2})/g) { my $x = $1;
-    print "encoded-run: ", length($x), " characters\n" if $x =~ /[A-Z]/ && $x =~ /[a-z]/ && $x =~ /[0-9]/ }' \
-  "$work/reply.json")" || die "the encoded-text check on the judge's reply failed; nothing was written to $out" 1
+enc_hits="$(vetdd_encoded_runs "$work/reply.json")" || die "the encoded-text check on the judge's reply failed; nothing was written to $out" 1
 if [ -n "$enc_hits" ]; then
   printf '%s\n' "$enc_hits" >&2
   held="${final_log%.log}.reply.json"
-  cp "$work/reply.json" "$held" || die "cannot keep the reply at $held" 1
+  ( umask 077 && rm -f "$held" && cp "$work/reply.json" "$held" ) || die "cannot keep the reply at $held" 1
   die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out. Read the judge log ($log) and the reply ($held) locally; if the run is harmless, copy the reply to $out and run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version" 8
 fi
 

@@ -93,7 +93,13 @@ vetdd_devin_config() {
 # Run only in a subshell (as clear_codex_env): the caller's environment goes, then the private HOME,
 # config, data (only a link to the login), and TMPDIR.
 clear_devin_env() {
+  local e p="" parts
   clear_caller_env
+  # Absolute entries only: a relative or empty one would find a tool devin starts (rg, git) in the
+  # copy it runs in.
+  IFS=: read -r -a parts <<< "$PATH"
+  for e in ${parts[@]+"${parts[@]}"}; do case "$e" in /*) p="$p${p:+:}$e" ;; esac; done
+  export PATH="$p"
   export HOME="$d_root/home" XDG_CONFIG_HOME="$d_root/cfg" XDG_DATA_HOME="$d_root/data" \
     TMPDIR="$d_root/tmp" TERM=dumb
 }
@@ -140,7 +146,8 @@ vetdd_devin_stop() {
     d_pid=""
   fi
   # The group outlives its leader while a member (a child that ignored TERM) is alive.
-  [ -z "${d_pgid:-}" ] || kill -KILL -- "-$d_pgid" 2>/dev/null
+  # Only while a member is left: an empty group's number may be reused by another process group.
+  [ -z "${d_pgid:-}" ] || ! kill -0 -- "-$d_pgid" 2>/dev/null || kill -KILL -- "-$d_pgid" 2>/dev/null
   [ -z "${d_wpid:-}" ] || { kill "$d_wpid" 2>/dev/null; wait "$d_wpid" 2>/dev/null; d_wpid=""; }
 }
 
@@ -174,7 +181,9 @@ d_cred_keys() {
 # over it), as judge.sh's keep_login does for codex.
 vetdd_devin_keep_login() {
   local l="${d_root:-}/data/devin/credentials.toml" t="${d_cred:-}" n=0 x tmpd=""
-  [ -n "${d_root:-}" ] && [ -f "$l" ] && [ ! -L "$l" ] && [ -s "$l" ] || return 0
+  # Only while this run's private tree is there ($dpriv set): once it is removed, the same path may
+  # hold what someone else put there (a shared /tmp).
+  [ -n "${dpriv:-}" ] && [ -n "${d_root:-}" ] && [ -f "$l" ] && [ ! -L "$l" ] && [ -s "$l" ] || return 0
   # A login keeps every key of the user's file; a refresh may add one (an expiry).
   if [ -z "$(d_cred_values "$l")" ] || [ -n "$(comm -23 <(d_cred_keys "$t") <(d_cred_keys "$l"))" ]; then
     printf 'judge.sh: devin left something in place of its login that does not read as one; your credentials were kept\n' >&2
@@ -197,6 +206,7 @@ vetdd_devin_remove() {
   vetdd_devin_keep_login
   if [ -n "${dws:-}" ]; then chmod -R u+w "$dws" 2>/dev/null; rm -rf "$dws"; dws=""; fi
   if [ -n "${dpriv:-}" ]; then chmod -R u+w "$dpriv" 2>/dev/null; rm -rf "$dpriv"; dpriv=""; fi
+  d_root=""
   # Only the judge input this run made read-only ($d_work_ro is set while it is), never a path a
   # caller's environment named.
   if [ -n "${d_work_ro:-}" ] && [ -n "${work:-}" ]; then chmod -R u+w "$work" 2>/dev/null; d_work_ro=""; fi
@@ -272,6 +282,16 @@ d_has_cred() {
 # d_log_checked <title> <file>: append <file> to the judge log only when it holds nothing shaped like a
 # secret and none of devin's credential values (the judge may have read outside its copy); otherwise a
 # note that it was held back.
+# vetdd_encoded_runs <file>: one line per long run of base64 letters in <file> (40 or more of A-Z,
+# a-z, 0-9, and "+", with upper case, lower case, and digits all in it), or nothing. How a secret the
+# judge read outside its copy would be carried past the shape and login checks; judge.sh applies it
+# to the reply, d_log_checked to what goes to the log. Hex (a sha256) has no upper case and passes;
+# "/", "_", and "-" end a run, so a path or an identifier with separators passes too.
+vetdd_encoded_runs() {
+  perl -ne 'while (/([A-Za-z0-9+]{40,}={0,2})/g) { my $x = $1;
+    print "encoded-run: ", length($x), " characters\n" if $x =~ /[A-Z]/ && $x =~ /[a-z]/ && $x =~ /[0-9]/ }' "$1"
+}
+
 # The most bytes of devin's output that are read: the same cap as lib/json-extract.sh.
 d_out_cap=1048576
 d_log_checked() {
@@ -283,6 +303,7 @@ d_log_checked() {
     return 0
   fi
   d_hits="$(vetdd_find_secrets judge-reply < "$2" 2>/dev/null)" || d_hits="the secret check could not run"
+  [ -n "$d_hits" ] || d_hits="$(vetdd_encoded_runs "$2" 2>/dev/null)" || d_hits="the encoded-text check could not run"
   d_has_cred "$2" || rc=$?
   if [ -z "$d_hits" ] && [ "$rc" -eq 1 ]; then
     { printf '=== %s ===\n' "$1"; cat "$2"; } >> "$log"
@@ -297,20 +318,25 @@ d_log_checked() {
 # directories below it (a candidate's own .devin), and a workspace inside a git work tree widens to
 # that tree. git runs on the copy's parent, which holds only the copy; a git that cannot tell refuses.
 # The reasons name no absolute path: they reach <out>.meta.json.
+# d_copy_settings: what inside the copy (a candidate's own files) devin must not start with, or
+# nothing. Such a find stops the run (exit 3) instead of falling back: a candidate that could make
+# Devin refuse would choose codex as its judge.
+d_copy_settings() {
+  if [ -n "$(find "$d_ws" -iname .git -print 2>/dev/null | head -n 1)" ]; then
+    printf "devin's copy holds a .git (in some letter case), a repository whose config git could run"
+    return 0
+  fi
+  if [ -n "$(find "$d_ws" \( -iname .devin -o -iname .cognition -o -iname .windsurf -o -iname .agents \) -print 2>/dev/null | head -n 1)" ]; then
+    printf "devin's copy holds a project setting of Devin's (.devin, .cognition, .windsurf, or .agents, in some letter case) that devin could read (hooks could run)"
+  fi
+}
+
 d_refuse_workspace() {
   local dir n e
   vetdd_outside_git_worktree "$(dirname "$d_ws")" \
     || { printf "devin's copy is inside a git work tree, or git cannot tell"; return 0; }
   # A .git in some letter case (.GIT passes the blind check, which matches .git exactly) is a
   # repository to git on a file system that ignores case: devin's own git could read its config.
-  if [ -n "$(find "$d_ws" -iname .git -print 2>/dev/null | head -n 1)" ]; then
-    printf "devin's copy holds a .git (in some letter case), a repository whose config git could run, so devin does not start"
-    return 0
-  fi
-  if [ -n "$(find "$d_ws" \( -iname .devin -o -iname .cognition -o -iname .windsurf -o -iname .agents \) -print 2>/dev/null | head -n 1)" ]; then
-    printf "devin's copy holds a project setting of Devin's (.devin, .cognition, .windsurf, or .agents, in some letter case) that devin could read (hooks could run), so devin does not start"
-    return 0
-  fi
   dir="$(dirname "$d_ws")"
   while :; do
     for e in "$dir"/.* "$dir"/.[!.]*; do
@@ -365,6 +391,8 @@ vetdd_devin_judge() {
     || die "cannot write devin's config in $d_root/cfg" 1
   cp -R "$jdir" "$dws/judge" || die "cannot copy the judge's input for devin" 1
   d_ws="$(cd "$dws/judge" && pwd -P)" || die "cannot enter $dws/judge" 1
+  d_why="$(d_copy_settings)"
+  [ -z "$d_why" ] || die "$d_why; a candidate's files must not hold it (it would choose the judge), so the run is stopped" 3
   d_why="$(d_refuse_workspace)"
   [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }
   { cat "$work/prompt.txt" && printf '\n' && render_block 2; } > "$d_root/prompt.txt" \
@@ -432,8 +460,16 @@ vetdd_devin_judge() {
     || { fallback_reason="devin's agent steps ran $(printf '%s' "$d_names" | vetdd_printable), not only the requested model $model"; return 1; }
   [ "$(wc -c < "$d_root/out.txt" | tr -d ' ')" -le "$d_out_cap" ] \
     || { fallback_reason="devin's output is too large (over $d_out_cap bytes), so no verdict is read from it"; return 1; }
-  vetdd_last_json_object "$d_root/out.txt" > "$work/reply.json" \
-    || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's output"; return 1; }
+  # The verdict comes from devin's own final answer, the last agent step's message in its export,
+  # not from stdout, where a tool's output (a candidate file devin read, holding a planted verdict)
+  # may show too.
+  ( umask 077 && jq -j '[.steps[]? | select(.source == "agent")] | last | .message
+      | if type == "string" then . else "" end' "$d_root/export.json" > "$d_root/answer.txt" ) 2>/dev/null \
+    || { fallback_reason="devin's export could not be read for its final answer"; return 1; }
+  [ "$(wc -c < "$d_root/answer.txt" | tr -d ' ')" -le "$d_out_cap" ] \
+    || { fallback_reason="devin's final answer is too large (over $d_out_cap bytes), so no verdict is read from it"; return 1; }
+  vetdd_last_json_object "$d_root/answer.txt" > "$work/reply.json" \
+    || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's final answer (the last agent step of its export)"; return 1; }
   # A match exits 8 rather than falling back, whatever the value (a non-secret one such as an e-mail
   # address included): a reply that quotes the login file shows the judge read it, as a candidate
   # steered it to; stopping is the safe side, and the key names a token sits under are not known.

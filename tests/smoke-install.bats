@@ -32,16 +32,16 @@ jq -n '{eval_id: "smoke", run_id: "r1", rubric_version: 6, labels: ["c1"],
   conditions_check: {applies: true, note: "none recorded"}, disagreements: []}' > "$out"
 FAKE
   chmod +x "$BATS_TEST_TMPDIR/fake/codex"
-  # A fake devin, logged in (judge.sh lends it only the credentials file): it writes an export whose agent steps ran the requested model and prints the
-  # same verdict among other lines, as Devin's print mode does.
+  # A fake devin, logged in (judge.sh lends it only the credentials file): it writes an export whose agent steps ran the requested model, the last
+  # one's message holding its final answer (the verdict), and prints the same verdict among other lines, as Devin's print mode does.
   cat > "$BATS_TEST_TMPDIR/fake/devin" <<'FAKE'
 #!/bin/sh
 if [ "$1" = auth ]; then echo "Logged in (via Devin)."; exit 0; fi
 model=""; exp=""; prev=""
 for a in "$@"; do [ "$prev" = --model ] && model="$a"; [ "$prev" = --export ] && exp="$a"; prev="$a"; done
-printf '{"steps":[{"source":"agent","model_name":"%s"}]}\n' "$model" > "$exp"
 d="$(mktemp -d)"
 "$(dirname "$0")/codex" exec -o "$d/v.json" < /dev/null
+jq -n --arg m "$model" --rawfile v "$d/v.json" '{steps: [{source: "agent", model_name: $m, message: $v}]}' > "$exp"
 echo "Reading the rubric."
 cat "$d/v.json"
 rm -rf "$d"

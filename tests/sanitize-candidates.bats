@@ -107,6 +107,14 @@ san() { "$SCRIPTS/sanitize-candidates.sh" "$@"; }
   [ "$status" -eq 0 ]
 }
 
+@test "r6: a SWE model name is redacted whole (swe-2-1-high leaves no -1-high), and any swe- name is a model word" {
+  printf 'judged by swe-2-1-high, then swe-3-0-max\n' > "$SRC/NOTES.md"
+  san --src "$SRC" --label c1 --dest "$DEST"
+  if grep -rqi -e 'swe-' -e '-1-high' -e '-0-max' "$DEST/c1"; then grep -rni -e swe- -e high -e max "$DEST/c1"; false; fi
+  run "$SCRIPTS/check-blind.sh" "$DEST" --profile judge
+  [ "$status" -eq 0 ]
+}
+
 @test "an invalid label or a missing source is a usage error (exit 2)" {
   run san --src "$SRC" --label ../x --dest "$DEST"
   [ "$status" -eq 2 ]

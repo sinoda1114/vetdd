@@ -3,9 +3,10 @@
 
 # modes/eval.md rule 1: words that reveal an evaluation to a candidate.
 VETDD_FORBIDDEN_WORDS="eval test judge experiment rubric score compare benchmark candidate arena variant baseline"
-# Model and vendor names; a word ending in "-" is a prefix (gpt-6.2-sol). swe-1 and swe-2 name Cognition's SWE
-# models (the default judge, swe-2-1-high, since 2026-12-07).
-VETDD_MODEL_WORDS="claude opus sonnet haiku fable codex gpt- grok anthropic openai swe-1 swe-2"
+# Model and vendor names; a word ending in "-" is a prefix, redacted with the whole name after it
+# (gpt-6.2-sol). swe- names Cognition's SWE models (the default judge, swe-2-1-high, since 2026-12-07),
+# so no part of the name (-1-high) is left to tell the version or the setting.
+VETDD_MODEL_WORDS="claude opus sonnet haiku fable codex gpt- grok anthropic openai swe-"
 # Words that reveal a candidate's origin or the expected outcome to the judge (principle 6).
 # The judge knows it is judging, so the evaluation words above are not hidden from it.
 VETDD_ORIGIN_WORDS="variant baseline winner"
