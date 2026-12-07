@@ -14,28 +14,35 @@
 # (SKILL.md Q4) that authorizes Devin's provider only. A verdict Devin returned that fails its checks is
 # not a fallback case (exit 5). When the fallback fails too, the exit code is codex's (3 or 6) and the
 # message names both.
-# Devin works in a copy of its own of the copy below, made read-only right before it starts, in a fresh
-# root inside a private temporary directory; it does not start when that copy or any directory above it
-# holds .devin, .cognition, .windsurf, or .agents (a dangling link too), or when the copy is inside a git
-# work tree (git runs with none of the caller's settings: vetdd_git_isolated). The executable is resolved
-# to an absolute path first (VETDD_DEVIN_BIN overrides it; tests use a fake) and starts in a process group
-# of its own, which the EXIT trap stops (INT and TERM exit through it) before the directories go. It runs
-# with --sandbox --permission-mode autonomous --respect-workspace-trust false --process-model in-process
-# -p and an allowlisted environment (as codex's, below): HOME an empty private directory; XDG_CONFIG_HOME
-# a private one holding a devin/config.json made here (only devin.org_id taken from the user's
-# ${XDG_CONFIG_HOME:-~/.config}/devin/config.json, read as JSONC; every read_config_from source off;
-# only read, grep, and glob allowed; edit, write, web, MCP tools and Fetch denied; subagents off, with
-# their model pinned to the judge's; the shell's network allowing only a domain that does not exist and
-# denying every other); XDG_DATA_HOME a private one holding only a link to the user's
-# devin/credentials.toml (never copied); TMPDIR a private one; and TERM=dumb. Devin has no
-# --output-schema: the prompt gets the second block of references/judge-prompt.md (the JSON object
+# Devin works in a copy of its own of the copy below, in a private tree of its own (its home, config,
+# login link, prompt, output, and export are in another), made read-only right before it starts. It does
+# not start when that copy holds .devin, .cognition, .windsurf, or .agents at any depth, when a directory
+# above it does (a dangling link counts), or when the copy is inside a git work tree (git runs with none
+# of the caller's settings, and never inside the copy: vetdd_git_isolated). A manifest of the copy (lstat
+# walk: kind, sha256 or link target, path; anything else is "cannot check" and never opened) is taken
+# right before devin starts and again after it exits: a verdict is kept only when they match, since the
+# owner can undo the read-only mode. The executable is resolved to an absolute path first
+# (VETDD_DEVIN_BIN overrides it; tests use a fake) and starts in a process group of its own, killed with
+# whatever is left in it when devin returns or times out, and by the EXIT trap (INT and TERM exit
+# through it) before the trees go. It runs with --sandbox --permission-mode autonomous
+# --respect-workspace-trust false --process-model in-process -p and an allowlisted environment (as
+# codex's, below): HOME an empty private directory; XDG_CONFIG_HOME a private one holding a
+# devin/config.json made here (only devin.org_id taken from the user's
+# ${XDG_CONFIG_HOME:-~/.config}/devin/config.json, read as JSONC; every read_config_from source off,
+# Devin Cloud's included; only read, grep, and glob allowed; the shell (exec), edit, write, web, MCP
+# tools and Fetch denied; subagents off, with their model pinned to the judge's; the network allowing
+# only a domain that does not exist and denying every other); XDG_DATA_HOME a private one holding only
+# a link to the user's devin/credentials.toml (never copied; a token devin refreshes in place of the
+# link is written back when the user's file is unchanged); TMPDIR a private one; and TERM=dumb. Devin has
+# no --output-schema: the prompt gets the second block of references/judge-prompt.md (the JSON object
 # alone, with the schema), and the last top-level JSON object of its stdout is the reply
-# (lib/json-extract.sh). The verdict is checked against the rubric the judges were given, by its sha256
-# (exit 7 when it changed). Known limit: Devin's file-read tools do not honor Read(...) deny rules (only
-# its shell sandbox does), so the judge can read outside its copy, as codex's read-only sandbox can;
-# edits, writes, and the network are blocked. Devin's stdout and stderr go to the judge log only when
-# they hold nothing shaped like a secret; its export (which can hold what it read) stays in the private
-# directory and is removed with it.
+# (lib/json-extract.sh). A reply that quotes a value of devin's credentials file exits 8 (the secret
+# check knows shapes, not this token's). The verdict is checked against the rubric the judges were given,
+# by its sha256 (exit 7 when it changed). Known limit: Devin's file-read tools do not honor Read(...)
+# deny rules, so the judge can read outside its copy, as codex's read-only sandbox can; writes and the
+# network are blocked. Devin's stdout, stderr, and `devin auth status` output go to the judge log only
+# when they hold nothing secret (never into the fallback reason); its export (which can hold what it
+# read) stays in the private tree and is removed with it.
 # Usage: judge.sh --rubric <file> --candidates <dir> --out <json> --eval-id <id> --run-id <id>
 #                 --rubric-version <n> [--conditions <file>] [--model <m>] [--effort <e>]
 #                 [--extra-layout <text>] [--extra-words <file>] [--allow-secrets <glob>[:<kind>,...]]...
@@ -234,7 +241,7 @@ for n in ${keep_extra[@]+"${keep_extra[@]}"}; do
     # or git's settings, a shell's start-up, code loaded into a process or a loader's or libc's
     # settings, name resolution, telemetry, or secrets written to logs. A deny list cannot be
     # complete: keep only what codex needs (a proxy or a CA bundle).
-    CODEX_*|OPENAI_*|DEVIN_*|WINDSURF_*|CODEIUM_*|XDG_*|MISE_*|ASDF_*|VOLTA_*|NVM_*|NODE_*|PYENV_*|RBENV_*|NODENV_*|FNM_*|N_PREFIX|\
+    CODEX_*|OPENAI_*|DEVIN_*|COGNITION_*|WINDSURF_*|CODEIUM_*|XDG_*|MISE_*|ASDF_*|VOLTA_*|NVM_*|NODE_*|PYENV_*|RBENV_*|NODENV_*|FNM_*|N_PREFIX|\
     PROTO_*|PKGX_*|VFOX_*|SDKMAN_*|RTX_*|JDK_JAVA_OPTIONS|\
     COREPACK_*|BUN_*|NPM_CONFIG_*|LD_*|DYLD_*|GCONV_PATH|GLIBC_TUNABLES|LOCPATH|MALLOC_*|GIT_*|PYTHON*|\
     PERL5*|PERLLIB|RUBY*|JAVA_TOOL_OPTIONS|BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|\
@@ -303,7 +310,7 @@ keep_login() {
 # The private directories, removed on exit (codex's after its login is written back).
 # A devin still running (an interrupt, a TERM from the caller) is stopped first, so it never writes
 # into a directory being removed or into the next run's log. INT and TERM exit through the EXIT trap.
-priv=""; work=""; dpriv=""; d_pid=""; d_wpid=""
+priv=""; work=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""
 cleanup() {
   vetdd_devin_remove
   [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }
@@ -506,6 +513,8 @@ if [ "$engine" = devin ]; then
     fi
     # lib/devin-judge.sh set fallback_reason; die names it too if codex fails as well.
     fallback_from="$model"; model="$fallback_model"; engine=codex
+    # The record's time is when the judge that delivered was asked.
+    invoked_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'judge.sh: the Devin judge (%s) could not deliver: %s; falling back to Codex (%s)\n' \
       "$fallback_from" "$(printf '%s' "$fallback_reason" | vetdd_printable)" "$model" >&2
     printf '=== codex judge (fallback from %s: %s) ===\n' "$fallback_from" "$fallback_reason" >> "$log"

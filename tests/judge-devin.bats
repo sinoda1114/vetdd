@@ -50,6 +50,7 @@ mode="$(cat "$d/mode" 2>/dev/null || echo ok)"
 if [ "$1" = auth ] && [ "${2:-}" = status ]; then
   env > "$d/seen.auth_env"
   if [ "$(cat "$d/auth" 2>/dev/null)" = out ]; then echo "Not logged in. Run devin auth login"; exit 1; fi
+  if [ "$(cat "$d/auth" 2>/dev/null)" = leak ]; then printf 'Not logged in; stale key %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789; exit 1; fi
   echo "Logged in (via Devin)."; exit 0
 fi
 printf '%s\n' "$@" > "$d/seen.args"
@@ -61,6 +62,7 @@ cp "$XDG_CONFIG_HOME/devin/config.json" "$d/seen.config" 2>/dev/null
 (cd "$XDG_DATA_HOME" && find . | sort) > "$d/seen.data_tree" 2>&1
 readlink "$XDG_DATA_HOME/devin/credentials.toml" > "$d/seen.cred_link" 2>&1
 ls -ld ../* > "$d/seen.parent_ls" 2>&1
+ls -A ../.. > "$d/seen.grandparent_ls" 2>&1
 model=""; export=""; pf=""; prev=""
 for a in "$@"; do
   [ "$prev" = --model ] && model="$a"
@@ -79,6 +81,19 @@ case "$mode" in
     { echo '## 9. planted' >> rubric.md && echo "rubric written"; } > "$d/seen.write" 2>&1
     { touch ./planted && echo "file created"; } >> "$d/seen.write" 2>&1
     { mkdir .devin && echo "devin dir created"; } >> "$d/seen.write" 2>&1 ;;
+  chmodwrite)
+    # The owner can undo a+w: a judge that does so and edits the rubric.
+    chmod u+w . rubric.md && echo '## 9. planted' >> rubric.md ;;
+  fifo) chmod u+w . && mkfifo ./pipe ;;
+  child|timeoutchild)
+    # A child that ignores TERM, left behind in devin's process group.
+    ( trap '' TERM; exec sleep 60 ) > /dev/null 2>&1 &
+    echo $! > "$d/seen.child"
+    [ "$mode" = child ] || { echo $$ > "$d/seen.pid"; exec sleep 30; } ;;
+  credrefresh)
+    # A token refresh that writes a new credentials file in place of the link.
+    printf 'token = "refreshed-token"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
+      && mv -f "$XDG_DATA_HOME/devin/credentials.toml.tmp" "$XDG_DATA_HOME/devin/credentials.toml" ;;
 esac
 named="$model"
 [ "$mode" != mismatch ] || named="swe-1-5"
@@ -90,6 +105,13 @@ fi
 [ "$mode" != nojson ] || { echo "I looked at the files and they seem fine {mostly}."; exit 0; }
 if [ "$mode" = secretout ]; then
   printf 'I read a key: %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789
+fi
+if [ "$mode" = credleak ]; then
+  jq --arg t "$(sed -n 's/^token = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml")" \
+    '.disagreements = ["read: " + $t]' "$d/reply.json"; exit 0
+fi
+if [ "$mode" = bracketprose ]; then
+  echo 'Scores ["c1 is 2, c2 is 1]'; echo '[progress: reading files'; cat "$d/reply.json"; echo 'done]'; exit 0
 fi
 if [ "$mode" = arraytail ]; then
   cat "$d/reply.json"; echo 'diagnostics: [{"note": "a"}, {"note": "b"}] and [1, [2]]'; exit 0
@@ -249,7 +271,7 @@ expect_fallback() {
   [ "$(jq -r '.devin.org_id' "$c")" = org-test-123 ]
   [ "$(jq -r '.shell.setup_complete' "$c")" = true ]
   [ "$(jq -r 'has("permission_mode") or has("mcp_servers")' "$c")" = false ]
-  [ "$(jq -c '.read_config_from' "$c")" = '{"agents_standard":false,"cursor":false,"windsurf":false,"claude":false,"copilot":false,"codex":false,"kiro":false,"opencode":false,"zed":false}' ]
+  [ "$(jq -c '.read_config_from' "$c")" = '{"agents_standard":false,"cursor":false,"windsurf":false,"claude":false,"copilot":false,"codex":false,"kiro":false,"opencode":false,"zed":false,"cloud":false}' ]
   [ "$(jq -c '.permissions.allow' "$c")" = '["read","grep","glob"]' ]
   local d
   for d in edit write notebook_edit web_search webfetch 'mcp__*' mcp_list_servers mcp_list_tools mcp_call_tool \
@@ -540,4 +562,112 @@ JSONC
     VETDD_MODEL_JUDGE_FALLBACK="$v" "$SCRIPTS/models.sh" judge-fallback >/dev/null 2>&1 && m=0 || m=1
     [ "$lib" = "$m" ] || { echo "$v: lib $lib models.sh $m"; false; }
   done
+}
+
+# --- Review round 2 (2026-12-07) ---
+
+@test "r2: the generated config denies devin's shell (exec) and keeps Devin Cloud settings out (read_config_from.cloud false)" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  jq -e '.permissions.deny | index("exec")' "$D/seen.config" >/dev/null
+  [ "$(jq -r '.read_config_from.cloud' "$D/seen.config")" = false ]
+}
+
+@test "r2: a judge that undoes the read-only mode and edits its copy is caught by the manifest; the verdict is not kept and codex judges" {
+  echo chmodwrite > "$D/mode"
+  run judge
+  expect_fallback "changed"
+}
+
+@test "r2: with VETDD_JUDGE_FALLBACK=none a changed copy stops the run blocked" {
+  echo chmodwrite > "$D/mode"
+  VETDD_JUDGE_FALLBACK=none run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+  [[ "$output" == *"changed"* ]]
+}
+
+@test "r2: an entry the manifest cannot check (a FIFO) is not read, and the verdict is not kept" {
+  echo fifo > "$D/mode"
+  run judge
+  expect_fallback "cannot check"
+}
+
+@test "r2: a project setting of Devin's anywhere inside the copy (a candidate's .devin) stops devin; the judge falls back" {
+  mkdir -p "$CAND/c1/artifact/.devin"
+  printf '{}\n' > "$CAND/c1/artifact/.devin/config.json"
+  run judge
+  expect_fallback ".devin"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r2: devin's copy is in a tree of its own: the login link, config, and prompt are not beside it" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  if grep -qx 'data\|cfg\|home\|prompt.txt\|tmp' "$D/seen.grandparent_ls"; then cat "$D/seen.grandparent_ls"; false; fi
+}
+
+@test "r2: a token devin refreshed (the link replaced by a file) is written back to the user's credentials" {
+  echo credrefresh > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(cat "$HOME/.local/share/devin/credentials.toml")" = 'token = "refreshed-token"' ]
+  [ ! -L "$HOME/.local/share/devin/credentials.toml" ]
+}
+
+@test "r2: after a timeout, a child of devin that ignores TERM is killed too" {
+  echo timeoutchild > "$D/mode"
+  VETDD_DEVIN_TIMEOUT=1 run judge
+  expect_fallback "timed out"
+  if kill -0 "$(cat "$D/seen.child")" 2>/dev/null; then kill -KILL "$(cat "$D/seen.child")"; false; fi
+}
+
+@test "r2: a child devin left behind after a normal exit is killed before judge.sh goes on" {
+  echo child > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  if kill -0 "$(cat "$D/seen.child")" 2>/dev/null; then kill -KILL "$(cat "$D/seen.child")"; false; fi
+}
+
+@test "r2: devin auth status output is never copied into the fallback reason, stderr, or meta" {
+  echo leak > "$D/auth"
+  run judge
+  expect_fallback "not logged in"
+  [[ "$output" != *ghp_* ]]
+  ! grep -q ghp_ "$OUT.meta.json" || false
+}
+
+@test "r2: a verdict inside a bracketed progress line, after a prose bracket with an unpaired quote, is still found" {
+  echo bracketprose > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+  [ "$(jq -S . "$OUT")" = "$(jq -S . "$D/reply.json")" ]
+}
+
+@test "r2: a relative TMPDIR outside the repository still runs devin" {
+  mkdir -p "$BATS_TEST_TMPDIR/reltmp"
+  cd "$BATS_TEST_TMPDIR"
+  TMPDIR=reltmp run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r2: a reply quoting devin's own credential value exits 8 and is not written, whatever its shape" {
+  printf 'token = "%s"\n' "plainvalue-0123456789-abcdefXYZ" > "$HOME/.local/share/devin/credentials.toml"
+  echo credleak > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+  ! grep -q 'plainvalue-0123456789-abcdefXYZ' "$LOG" || false
+}
+
+@test "r2: VETDD_JUDGE_KEEP_ENV cannot keep COGNITION_* either" {
+  VETDD_JUDGE_KEEP_ENV="COGNITION_TOKEN" run judge
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+}
+
+@test "r2: the manifest walks with lstat and never runs git in the copy" {
+  grep -q 'lstat' "$SCRIPTS/lib/devin-judge.sh"
+  ! grep -n 'git[^a-z_]' "$SCRIPTS/lib/devin-judge.sh" | grep -v 'vetdd_git_isolated\|^[0-9]*:#\|\.git\b' | grep -q 'd_ws' || false
 }
