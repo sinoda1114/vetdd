@@ -232,6 +232,10 @@ else
   die "--out must be inside a git repository (the judge log goes to <git root>/.vetdd/judge-logs)"
 fi
 log="$root/.vetdd/judge-logs/$eval_id-$run_id.log"
+# This attempt writes its own log; it replaces the run's log only when a verdict is written, so a run
+# that cannot judge again (codex logged out, both judges failed) leaves the earlier log, which the
+# earlier verdict's meta names, as it was.
+final_log="$log"; log="${final_log%.log}.attempt.log"
 
 codex="${VETDD_CODEX_BIN:-codex}"
 # VETDD_JUDGE_KEEP_ENV names more variables the judge (devin or codex) keeps (a proxy or CA bundle of one's own): split
@@ -516,7 +520,7 @@ invoked_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 mkdir -p "${log%/*}" || die "cannot create ${log%/*}" 1
 : > "$log" || die "cannot write $log" 1
 # An earlier version kept devin's export beside the log; one left from an earlier run is not this one's.
-rm -f "${log%.log}.devin-export.json"
+rm -f "${final_log%.log}.devin-export.json"
 if [ "$engine" = devin ]; then
   if ! vetdd_devin_judge; then
     # Devin's root (its copy, prompt, output, export) goes before anything else reads the disk: the
@@ -553,7 +557,6 @@ if [ "$engine" = codex ]; then
     die "codex exec failed (exit $rc); full output in $log. codex runs with an allowlisted environment (PATH, locale, proxy, SSL_CERT_FILE, CODEX_CA_CERTIFICATE): if it needs another variable of yours, name it in VETDD_JUDGE_KEEP_ENV" 6
   fi
 fi
-printf 'judge log: %s\n' "$log"
 
 # The reply may quote what the judge read, and a candidate's text can steer it to a file outside the
 # copy (~/.aws/credentials). <out> may be committed, so a secret-shaped reply is never written there.
@@ -564,11 +567,30 @@ reply_hits="$(vetdd_find_secrets judge-reply < "$work/reply.json")" \
 if [ -n "$reply_hits" ]; then
   printf '%s\n' "$reply_hits" | vetdd_printable >&2
   # Keep the reply beside the log (gitignored, outside the run directory) so a human can read it.
-  held="${log%.log}.reply.json"
+  held="${final_log%.log}.reply.json"
   cp "$work/reply.json" "$held" || die "cannot keep the reply at $held" 1
   die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held) locally: if the hit only quotes test data you allowed, copy the reply to $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version; otherwise treat the run as blocked" 8
 fi
 
+# A long run of base64 letters (upper case, lower case, and digits together) is how a secret the
+# judge read outside its copy (a key, a token file) would be carried past the checks above, which
+# match shapes and devin's own login. Hex (a sha256 a reply quotes) has no upper case and passes; "/",
+# "_", and "-" end a run, so a long path or identifier with separators passes too. This narrows the
+# limit in README (the judge can read outside its copy); it does not close it: a secret re-encoded
+# otherwise (spaced, reversed, short pieces) still passes. An OS sandbox for devin's reads is not used.
+enc_hits="$(perl -ne 'while (/([A-Za-z0-9+]{40,}={0,2})/g) { my $x = $1;
+    print "encoded-run: ", length($x), " characters\n" if $x =~ /[A-Z]/ && $x =~ /[a-z]/ && $x =~ /[0-9]/ }' \
+  "$work/reply.json")" || die "the encoded-text check on the judge's reply failed; nothing was written to $out" 1
+if [ -n "$enc_hits" ]; then
+  printf '%s\n' "$enc_hits" >&2
+  held="${final_log%.log}.reply.json"
+  cp "$work/reply.json" "$held" || die "cannot keep the reply at $held" 1
+  die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out. Read the judge log ($log) and the reply ($held) locally; if the run is harmless, copy the reply to $out and run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version" 8
+fi
+
+mv -f "$log" "$final_log" || die "cannot move the judge log to $final_log" 1
+log="$final_log"
+printf 'judge log: %s\n' "$log"
 cp "$work/reply.json" "$out" || die "cannot write $out" 1
 allowed='[]'
 for g in ${allow_secrets[@]+"${allow_secrets[@]}"}; do

@@ -16,7 +16,9 @@
 # (no object: the judge falls back), never an object found before the end.
 vetdd_last_json_object() {
   perl -MJSON::PP -e '
-    local $/; my $s = <STDIN>; $s = "" unless defined $s; my $max = 1 << 20;
+    my $max = 1 << 20; my $s = "";
+    # At most one byte past the cap is read, so a huge output is never held in memory.
+    while (length($s) <= $max) { my $r = read(STDIN, $s, $max + 1 - length($s), length($s)); last unless $r }
     exit 1 if length($s) > $max;
     my ($n, $i, $best, $open, $walked, $decoded) = (length $s, 0, undef, 0, 0, 0);
     my $json = JSON::PP->new;

@@ -236,15 +236,20 @@ d_run_limited() {
 # written and with everything but letters and digits taken out and letters lower-cased, so a value
 # spaced apart or split by punctuation is found too. The secret check matches shapes, and this token's
 # shape is not known. JSON escapes in the reply are decoded first. (A value re-encoded otherwise,
-# base64 or reversed, is not found: see README.)
+# base64 or reversed, is not found: see README.) The values now in devin/credentials.toml are read
+# through the link too, so a login refreshed in the user's own file meanwhile (another devin session)
+# is matched as well. Returns 0 on a match, 1 on none, and 2 when the check cannot run (the values
+# cannot be read or written, or none is left): a caller treats 2 as a match, never as none.
 d_has_cred() {
-  { cat "$d_root/cred-values" 2>/dev/null
-    [ ! -f "$d_root/data/devin/credentials.toml" ] || [ -L "$d_root/data/devin/credentials.toml" ] \
-      || d_cred_values "$d_root/data/devin/credentials.toml"; } > "$d_root/cred-values.now"
+  ( umask 077
+    { cat "$d_root/cred-values" \
+        && d_cred_values "$d_root/data/devin/credentials.toml" ${d_cred:+"$d_cred"}; } > "$d_root/cred-values.now"
+  ) 2>/dev/null || return 2
   perl -e '
     open(my $v, "<", shift) or exit 2; my @vals = grep { length } map { chomp; $_ } <$v>;
-    local $/; open(my $f, "<", shift) or exit 1; my $t = <$f>; $t = "" unless defined $t;
-    # The text as written and with its JSON escapes decoded (t, \/, \n ...), up to three times
+    @vals or exit 2;
+    local $/; open(my $f, "<", shift) or exit 2; my $t = <$f>; $t = "" unless defined $t;
+    # The text as written and with its JSON escapes decoded (\u0074, \/, \n ...), up to three times
     # over, so a value spelled in escapes is found as the reply would be read.
     my @texts = ($t); my $d = $t;
     for (1 .. 3) {
@@ -267,10 +272,19 @@ d_has_cred() {
 # d_log_checked <title> <file>: append <file> to the judge log only when it holds nothing shaped like a
 # secret and none of devin's credential values (the judge may have read outside its copy); otherwise a
 # note that it was held back.
+# The most bytes of devin's output that are read: the same cap as lib/json-extract.sh.
+d_out_cap=1048576
 d_log_checked() {
+  local rc=0
   [ -s "$2" ] || return 0
+  # Output past the cap is not read at all (the checks below read the whole file).
+  if [ "$(wc -c < "$2" | tr -d ' ')" -gt "$d_out_cap" ]; then
+    printf '=== %s: held back (over %s bytes, not read) ===\n' "$1" "$d_out_cap" >> "$log"
+    return 0
+  fi
   d_hits="$(vetdd_find_secrets judge-reply < "$2" 2>/dev/null)" || d_hits="the secret check could not run"
-  if [ -z "$d_hits" ] && ! d_has_cred "$2"; then
+  d_has_cred "$2" || rc=$?
+  if [ -z "$d_hits" ] && [ "$rc" -eq 1 ]; then
     { printf '=== %s ===\n' "$1"; cat "$2"; } >> "$log"
   else
     printf '=== %s: held back (it holds text shaped like a secret, or the check could not run) ===\n' "$1" >> "$log"
@@ -287,6 +301,12 @@ d_refuse_workspace() {
   local dir n e
   vetdd_outside_git_worktree "$(dirname "$d_ws")" \
     || { printf "devin's copy is inside a git work tree, or git cannot tell"; return 0; }
+  # A .git in some letter case (.GIT passes the blind check, which matches .git exactly) is a
+  # repository to git on a file system that ignores case: devin's own git could read its config.
+  if [ -n "$(find "$d_ws" -iname .git -print 2>/dev/null | head -n 1)" ]; then
+    printf "devin's copy holds a .git (in some letter case), a repository whose config git could run, so devin does not start"
+    return 0
+  fi
   if [ -n "$(find "$d_ws" \( -iname .devin -o -iname .cognition -o -iname .windsurf -o -iname .agents \) -print 2>/dev/null | head -n 1)" ]; then
     printf "devin's copy holds a project setting of Devin's (.devin, .cognition, .windsurf, or .agents, in some letter case) that devin could read (hooks could run), so devin does not start"
     return 0
@@ -337,7 +357,7 @@ vetdd_devin_judge() {
     || die "cannot create the directories of $d_root" 1
   # The credential values, for a match against what devin prints (kept in the private root). With
   # none to match, nothing devin prints can be checked for them: fail closed.
-  d_cred_values "$d_cred" > "$d_root/cred-values"
+  ( umask 077 && d_cred_values "$d_cred" > "$d_root/cred-values" )
   [ -s "$d_root/cred-values" ] \
     || { fallback_reason="devin's output cannot be checked against its credentials (no value of 12 bytes or more could be read from devin/credentials.toml)"; return 1; }
   d_org="$(vetdd_devin_org_id "${XDG_CONFIG_HOME:-$HOME/.config}/devin/config.json")"
@@ -410,14 +430,20 @@ vetdd_devin_judge() {
     || { fallback_reason="devin's export has no agent step, so it does not show the requested model $model ran"; return 1; }
   [ "$d_names" = "$(printf '%s' "$model" | tr 'A-Z' 'a-z')" ] \
     || { fallback_reason="devin's agent steps ran $(printf '%s' "$d_names" | vetdd_printable), not only the requested model $model"; return 1; }
+  [ "$(wc -c < "$d_root/out.txt" | tr -d ' ')" -le "$d_out_cap" ] \
+    || { fallback_reason="devin's output is too large (over $d_out_cap bytes), so no verdict is read from it"; return 1; }
   vetdd_last_json_object "$d_root/out.txt" > "$work/reply.json" \
     || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's output"; return 1; }
   # A match exits 8 rather than falling back, whatever the value (a non-secret one such as an e-mail
   # address included): a reply that quotes the login file shows the judge read it, as a candidate
   # steered it to; stopping is the safe side, and the key names a token sits under are not known.
-  if d_has_cred "$work/reply.json"; then
+  d_rc=0; d_has_cred "$work/reply.json" || d_rc=$?
+  if [ "$d_rc" -eq 0 ]; then
     rm -f "$work/reply.json"
     die "the judge's reply quotes devin's own credentials; it was not written to $out, and nothing of it was kept" 8
+  elif [ "$d_rc" -ne 1 ]; then
+    rm -f "$work/reply.json"
+    die "the judge's reply could not be checked against devin's credentials; it was not written to $out, and nothing of it was kept" 8
   fi
   return 0
 }
