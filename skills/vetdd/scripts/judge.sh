@@ -577,6 +577,16 @@ if [ -n "$reply_hits" ]; then
   die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held) locally: if the hit only quotes test data you allowed, copy the reply to $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version; otherwise treat the run as blocked" 8
 fi
 
+# Every judge's reply (codex's too) is checked against the values of the logins it could read and
+# quote: devin's credentials and codex's auth.json. A login kept only in a keyring has no values here.
+login_values="$(vetdd_login_values)"
+if [ -n "$login_values" ]; then
+  lv_rc=0; printf '%s\n' "$login_values" | vetdd_cred_match "$work/reply.json" || lv_rc=$?
+  login_values=""
+  [ "$lv_rc" -eq 1 ] \
+    || die "the judge's reply quotes a value of a login (devin's credentials or codex's auth.json), or could not be checked against them; it was not written to $out, and nothing of it was kept" 8
+fi
+
 # A long run of base64 letters (upper case, lower case, and digits together) is how a secret the
 # judge read outside its copy (a key, a token file) would be carried past the checks above, which
 # match shapes and devin's own login. Hex (a sha256 a reply quotes) has no upper case and passes; "/",
@@ -588,12 +598,9 @@ if [ -n "$enc_hits" ]; then
   printf '%s\n' "$enc_hits" >&2
   held="${final_log%.log}.reply.json"
   ( umask 077 && rm -f "$held" && cp "$work/reply.json" "$held" ) || die "cannot keep the reply at $held" 1
-  die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out. Read the judge log ($log) and the reply ($held) locally; if the run is harmless, copy the reply to $out and run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version" 8
+  die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out, and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held) locally; if the run is harmless, copy the reply to $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version" 8
 fi
 
-mv -f "$log" "$final_log" || die "cannot move the judge log to $final_log" 1
-log="$final_log"
-printf 'judge log: %s\n' "$log"
 cp "$work/reply.json" "$out" || die "cannot write $out" 1
 allowed='[]'
 for g in ${allow_secrets[@]+"${allow_secrets[@]}"}; do
@@ -605,7 +612,7 @@ for g in ${allow_words[@]+"${allow_words[@]}"}; do
 done
 # family is the judge model's maker (principle 6): cognition for Devin's SWE models, codex for OpenAI's
 # (the name earlier records used). A Devin model names its effort, so effort is null there.
-jq -n --arg model "$model" --arg effort "$effort" --arg invoked_at "$invoked_at" --arg log "$log" \
+jq -n --arg model "$model" --arg effort "$effort" --arg invoked_at "$invoked_at" --arg log "$final_log" \
   --argjson allowed "$allowed" --argjson awords "$awords" --arg rubric_sum "$rubric_sum" \
   --arg engine "$engine" --arg reason "$fallback_reason" --arg from "$fallback_from" --arg dver "$devin_version" \
   '{model: $model, effort: (if $engine == "devin" then null else $effort end), invoked_at: $invoked_at,
@@ -615,6 +622,11 @@ jq -n --arg model "$model" --arg effort "$effort" --arg invoked_at "$invoked_at"
     fallback_reason: (if $reason == "" then null else $reason end), log: $log,
     allowed_secrets: $allowed, allowed_words: $awords, rubric_sha256: $rubric_sum}' > "$out.meta.json" \
   || die "cannot write $out.meta.json" 1
+# The verdict and its meta are written: this attempt's log becomes the run's log (until here a failed
+# attempt left the earlier one, which the earlier verdict's meta names, as it was).
+mv -f "$log" "$final_log" || die "cannot move the judge log to $final_log" 1
+log="$final_log"
+printf 'judge log: %s\n' "$log"
 
 # The verdict is checked against the rubric the judge was given, byte for byte: a judge that changed
 # its copy would otherwise move the criteria check-verdict.sh grades against (rubric_sha256 above).

@@ -114,7 +114,20 @@ case "$mode" in
     # the link, into the user's own file.
     printf 'windsurf_api_key = "target-token-0123456789"\napi_server_url = "https://server.example.invalid"\n' > "$XDG_DATA_HOME/devin/credentials.toml" ;;
   credmode)
-    perl -e 'printf "%o\n", (stat shift)[2] & 07777' "$XDG_DATA_HOME/../cred-values" > "$d/seen.credmode" 2>&1 ;;
+    ls -A "$XDG_DATA_HOME/.." > "$d/seen.rootls" 2>&1 ;;
+  markthenok)
+    # devin finishes normally just as the watchdog marks a timeout.
+    : > "$XDG_DATA_HOME/../timed-out" ;;
+  forgebefore)
+    # A judge that edits its copy and rewrites the manifest taken before the run to match.
+    old="$(perl -MDigest::SHA -e 'open(my $f, "<:raw", shift) or exit 1; my $d = Digest::SHA->new(256); $d->addfile($f); print $d->hexdigest' rubric.md)"
+    chmod u+w . rubric.md && echo '## 9. planted' >> rubric.md
+    new="$(perl -MDigest::SHA -e 'open(my $f, "<:raw", shift) or exit 1; my $d = Digest::SHA->new(256); $d->addfile($f); print $d->hexdigest' rubric.md)"
+    perl -pi -e "s/$old/$new/" "$XDG_DATA_HOME/../manifest.before" ;;
+  urlchange)
+    # A refresh that names another server (another account's login).
+    printf 'windsurf_api_key = "refreshed-token-0123456789"\napi_server_url = "https://other.example.invalid"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
+      && mv -f "$XDG_DATA_HOME/devin/credentials.toml.tmp" "$XDG_DATA_HOME/devin/credentials.toml" ;;
   credrefreshextra)
     # A token refresh that adds a key (an expiry) to the login.
     printf 'windsurf_api_key = "refreshed-token-0123456789"\napi_server_url = "https://server.example.invalid"\nexpires_at = "2026-12-31T00:00:00Z"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
@@ -139,6 +152,16 @@ finish() {
 }
 trap finish EXIT
 [ "$mode" != nojson ] || { echo "I looked at the files and they seem fine {mostly}."; exit 0; }
+if [ "$mode" = bigexport ]; then
+  trap - EXIT
+  exec 1>&5
+  jq -c . "$d/reply.json"
+  # A valid export whose final answer is the verdict, padded past the export's size limit by a long
+  # tool output.
+  jq -c -n --arg m "$model" --rawfile v "$d/reply.json" '{steps: [{source: "agent", model_name: $m, message: $v}]}' \
+    | perl -pe 's/^\{/"{\"pad\":\"" . ("x" x (17 * 1024 * 1024)) . "\","/e' > "$export"
+  exit 0
+fi
 if [ "$mode" = credtarget ]; then
   jq '.disagreements = ["read: target-token-0123456789"]' "$d/reply.json"; exit 0
 fi
@@ -984,11 +1007,11 @@ JSONC
   [ ! -e "$C/seen.args" ]
 }
 
-@test "r5: the credential values kept for the check are readable by the owner only" {
+@test "r7: no plaintext copy of the credential values is written to disk (the check keeps them in memory)" {
   echo credmode > "$D/mode"
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$D/seen.credmode")" = 600 ] || { cat "$D/seen.credmode"; false; }
+  if grep -q 'cred-values' "$D/seen.rootls"; then cat "$D/seen.rootls"; false; fi
 }
 
 @test "r6: devin output holding a long base64-shaped run is held back from the log" {
@@ -1055,4 +1078,83 @@ JSONC
   local p; p="$(sed -n 's/^PATH=//p' "$D/seen.env")"
   [ -n "$p" ]
   case ":$p:" in *::*|*:[!/]*) echo "$p"; false ;; esac
+}
+
+@test "r7: a caller that exports e, p, or parts still gets the Devin judge" {
+  e=1 p=2 parts=3
+  export e p parts
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r7: a devin that exits 0 just as the watchdog marks a timeout keeps its verdict" {
+  echo markthenok > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r7: a judge that edits its copy and rewrites the manifest taken before the run does not keep its verdict" {
+  echo forgebefore > "$D/mode"
+  run judge
+  expect_fallback "copy"
+}
+
+@test "r7: a refreshed login that names another server is not written back" {
+  local before; before="$(cat "$HOME/.local/share/devin/credentials.toml")"
+  echo urlchange > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(cat "$HOME/.local/share/devin/credentials.toml")" = "$before" ]
+}
+
+@test "r7: an export past its size limit is not parsed; the judge falls back" {
+  echo bigexport > "$D/mode"
+  run judge
+  expect_fallback "export is too large"
+}
+
+@test "r7: a codex reply quoting a value of the codex login exits 8 and is not written" {
+  printf '{"tokens":{"access_token":"codex-access-0123456789abcdef"}}\n' > "$HOME/.codex/auth.json"
+  jq '.disagreements = ["read: codex-access-0123456789abcdef"]' "$C/reply.json" > "$C/r.tmp" && mv "$C/r.tmp" "$C/reply.json"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+}
+
+@test "r7: a codex reply quoting a value of devin's login exits 8 and is not written" {
+  jq '.disagreements = ["read: test-key-0123456789abcdefghij"]' "$C/reply.json" > "$C/r.tmp" && mv "$C/r.tmp" "$C/reply.json"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+}
+
+@test "r7: the recovery steps for a held reply name the sha256 of the rubric the judge was given" {
+  printf '%s' 'dGhpcyBpcyBhIHNlY3JldCB0b2tlbiB2YWx1ZSAwMTIzNDU2Nzg5QUJDREVGRw==' > "$D/leak"
+  echo encoded > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  local sum; sum="$(perl -MDigest::SHA -e 'open(my $f, "<:raw", shift) or exit 1; my $d = Digest::SHA->new(256); $d->addfile($f); print $d->hexdigest' "$RUBRIC")"
+  [[ "$output" == *"$sum"* ]] || { echo "$output"; false; }
+}
+
+@test "r7: a verdict that cannot be written leaves the earlier judge log as it was" {
+  mkdir -p "${LOG%/*}"
+  printf 'the earlier judge log\n' > "$LOG"
+  chmod a-w "$PROJ/runs"
+  run judge
+  chmod u+w "$PROJ/runs"
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  grep -q 'the earlier judge log' "$LOG"
+}
+
+@test "r7: a path with a control character (a newline) is an entry the manifest cannot check" {
+  . "$SCRIPTS/lib/devin-judge.sh"
+  mkdir -p "$BATS_TEST_TMPDIR/m"
+  printf 'x' > "$BATS_TEST_TMPDIR/m/a
+b"
+  run vetdd_devin_manifest "$BATS_TEST_TMPDIR/m"
+  [[ "$output" == *"other	"* ]] || { echo "$output"; false; }
+  if printf '%s\n' "$output" | grep -q '^b$'; then false; fi
 }
