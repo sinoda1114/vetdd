@@ -9,19 +9,22 @@
 # candidate. A span that is not valid JSON (prose such as `[progress: ... ]` or `Scores ["c1 is 2]`,
 # whose unpaired quote would shift the string tracking) is not consumed: the scan goes on one byte
 # later, inside it. The last candidate wins and is printed verbatim. Input past 1 MiB is cut to its
-# last 1 MiB (the verdict is the reply's end), and after 500 brackets that never close the scan stops,
-# so a hostile output cannot make it run for long.
+# last 1 MiB (the verdict is the reply's end). The work is bounded, so a hostile output (closed but
+# invalid nested brackets make every start scan to the end) cannot make it run for long: past 20
+# million bytes walked, 8 MiB decoded, or 500 brackets that never close, it gives up and returns 1
+# (no object: the judge falls back), never an object found before the end.
 vetdd_last_json_object() {
   perl -MJSON::PP -e '
     local $/; my $s = <STDIN>; $s = "" unless defined $s; my $max = 1 << 20;
     $s = substr($s, -$max) if length($s) > $max;
-    my ($n, $i, $best, $open) = (length $s, 0, undef, 0);
+    my ($n, $i, $best, $open, $walked, $decoded) = (length $s, 0, undef, 0, 0, 0);
     my $json = JSON::PP->new;
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }
       my ($d, $ins, $esc, $j) = (0, 0, 0, -1);
       for (my $k = $i; $k < $n; $k++) {
+        exit 1 if ++$walked > 20_000_000;
         my $ch = substr($s, $k, 1);
         if ($ins) {
           if ($esc) { $esc = 0 } elsif ($ch eq "\\") { $esc = 1 } elsif ($ch eq "\"") { $ins = 0 }
@@ -31,8 +34,9 @@ vetdd_last_json_object() {
         elsif ($ch eq "{" || $ch eq "[") { $d++ }
         elsif ($ch eq "}" || $ch eq "]") { $d--; if ($d == 0) { $j = $k; last } }
       }
-      if ($j < 0) { last if ++$open >= 500; $i++; next }
+      if ($j < 0) { exit 1 if ++$open >= 500; $i++; next }
       my $span = substr($s, $i, $j - $i + 1);
+      $decoded += length $span; exit 1 if $decoded > 8 * (1 << 20);
       my $v = eval { $json->decode($span) };
       if (defined $v) { $best = $span if ref $v eq "HASH"; $i = $j + 1; next }
       $i++;

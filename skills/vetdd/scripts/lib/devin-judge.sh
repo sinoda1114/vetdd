@@ -14,10 +14,22 @@ vetdd_is_devin_model() {
 
 # vetdd_git_isolated <git args>...: git with none of the caller's git settings: no global or system
 # config (so no filter, hook path, or fsmonitor of theirs), no GIT_* of the environment, and hooks and
-# fsmonitor off. For the checks on the directories the judges run in; never inside devin's copy itself.
+# fsmonitor off. For the checks on the directories the judges run in, run on their parents (which hold
+# nothing but the copy), never inside a copy itself.
 vetdd_git_isolated() {
   env -i PATH="$PATH" HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+}
+
+# vetdd_outside_git_worktree <dir>: 0 only when git says <dir> is in no repository at all ("not a git
+# repository"). Inside a work tree or a git directory, and any other failure (dubious ownership, git
+# missing), is 1: a check that cannot tell refuses.
+vetdd_outside_git_worktree() {
+  local err
+  if err="$(vetdd_git_isolated -C "$1" rev-parse --is-inside-work-tree 2>&1 >/dev/null)"; then
+    return 1
+  fi
+  case "$err" in *"not a git repository"*) return 0 ;; *) return 1 ;; esac
 }
 
 # vetdd_abs_exe <name or path>: the absolute path of the executable file a command name or a path
@@ -129,37 +141,58 @@ vetdd_devin_stop() {
   [ -z "${d_wpid:-}" ] || { kill "$d_wpid" 2>/dev/null; d_wpid=""; }
 }
 
+# d_cred_values <credentials file>...: the values of devin's credentials files, one per line: every
+# value of a key = value line (a "basic" or 'literal' TOML string, or a bare value) of 12 bytes or more,
+# but not a URL (a server address is not a secret). Nothing when none can be read.
+d_cred_values() {
+  perl -ne 'if (/^\s*[A-Za-z0-9_.-]+\s*=\s*(?:"((?:\\.|[^"\\])*)"|'"'"'([^'"'"']*)'"'"'|([^\s#]+))/) {
+      my $v = defined $1 ? $1 : defined $2 ? $2 : $3;
+      print "$v\n" if length($v) >= 12 && $v !~ m{^https?://}i }' "$@" 2>/dev/null
+}
+
+# d_cred_keys <credentials file>: the keys of its key = value lines, sorted.
+d_cred_keys() {
+  perl -ne 'print "$1\n" if /^\s*([A-Za-z0-9_.-]+)\s*=/' "$1" 2>/dev/null | sort
+}
+
 # vetdd_devin_keep_login: a token devin refreshed comes back as a file in place of the link (written
 # aside, then renamed): write it back to the user's credentials, or they keep the spent token. Only
-# when the user's file is as it was at the start, and atomically (a private file beside the link's
-# target, renamed over it), as judge.sh's keep_login does for codex.
+# when the user's file is as it was at the start, only a file that reads as a login (the same keys as
+# the user's, and a value to check), and atomically (a private file beside the link's target, renamed
+# over it), as judge.sh's keep_login does for codex.
 vetdd_devin_keep_login() {
   local l="${d_root:-}/data/devin/credentials.toml" t="${d_cred:-}" n=0 x tmpd=""
   [ -n "${d_root:-}" ] && [ -f "$l" ] && [ ! -L "$l" ] && [ -s "$l" ] || return 0
+  if [ -z "$(d_cred_values "$l")" ] || [ "$(d_cred_keys "$l")" != "$(d_cred_keys "$t")" ]; then
+    printf 'judge.sh: devin left something in place of its login that does not read as one; your credentials were kept\n' >&2
+    return 0
+  fi
   [ "$(vetdd_sha256 "$t" 2>/dev/null)" = "${d_cred_sum:-}" ] \
     || { printf 'judge.sh: devin refreshed its login during the judge run, but your credentials changed meanwhile, so yours were kept\n' >&2; return 0; }
   while [ -L "$t" ] && [ "$n" -lt 20 ]; do
     x="$(readlink "$t")"; case "$x" in /*) t="$x" ;; *) t="${t%/*}/$x" ;; esac; n=$((n + 1))
   done
   { tmpd="$(mktemp -d "$t.XXXXXX")" && (umask 077 && cp "$l" "$tmpd/c") && mv -f "$tmpd/c" "$t"; } \
-    || printf 'judge.sh: devin refreshed its login during the judge run; it could not be written back to %s. If devin then says you are logged out, run `devin auth login`\n' "$t" >&2
+    || printf 'judge.sh: devin refreshed its login during the judge run; it could not be written back. If devin then says you are logged out, run `devin auth login`\n' >&2
   [ -z "$tmpd" ] || rm -rf "$tmpd"
 }
 
 # vetdd_devin_remove: stop devin, write a refreshed login back, and remove devin's private trees (its
-# copy is read-only: write back first).
+# copy is read-only: write back first), and give the judge input its write bit back.
 vetdd_devin_remove() {
   vetdd_devin_stop
   vetdd_devin_keep_login
   if [ -n "${dws:-}" ]; then chmod -R u+w "$dws" 2>/dev/null; rm -rf "$dws"; dws=""; fi
   if [ -n "${dpriv:-}" ]; then chmod -R u+w "$dpriv" 2>/dev/null; rm -rf "$dpriv"; dpriv=""; fi
+  [ -z "${jdir:-}" ] || [ ! -d "$jdir" ] || chmod -R u+w "$jdir" 2>/dev/null
 }
 
 # d_run_limited <seconds> <stdout file> <stderr file> <devin args>...: devin in its copy with the
-# private environment, in a process group of its own, killed after <seconds> (macOS has no
-# timeout(1)); a kill leaves $d_root/timed-out. Whatever is left of the group is killed when devin
-# returns. Returns devin's exit code. Both background jobs close fd 3, which bats watches. Errors are
-# appended to <stderr file>.
+# private environment, in a process group of its own. After <seconds> (macOS has no timeout(1)) the
+# watchdog leaves $d_root/timed-out, sends the group TERM, and after a grace of 5 seconds KILL, so a
+# devin that ignores TERM is stopped too. Whatever is left of the group is killed when devin returns.
+# Returns devin's exit code. Both background jobs close fd 3, which bats watches. Errors are appended
+# to <stderr file>.
 d_run_limited() {
   d_limit="$1"; d_o="$2"; d_e="$3"; shift 3
   rm -f "$d_root/timed-out"
@@ -169,7 +202,9 @@ d_run_limited() {
   ( trap 'kill "$d_s" 2>/dev/null; exit 0' TERM
     sleep "$d_limit" & d_s=$!; wait "$d_s"
     kill -0 "$d_pid" 2>/dev/null || exit 0
-    : > "$d_root/timed-out"; kill -TERM -- "-$d_pgid" 2>/dev/null; kill -TERM "$d_pid" 2>/dev/null ) \
+    : > "$d_root/timed-out"; kill -TERM -- "-$d_pgid" 2>/dev/null; kill -TERM "$d_pid" 2>/dev/null
+    sleep 5 & d_s=$!; wait "$d_s"
+    kill -KILL -- "-$d_pgid" 2>/dev/null; kill -KILL "$d_pid" 2>/dev/null ) \
     > /dev/null 2>&1 3>&- &
   d_wpid=$!
   wait "$d_pid"; d_rc=$?
@@ -180,10 +215,25 @@ d_run_limited() {
   return "$d_rc"
 }
 
-# d_has_cred <file>: whether <file> holds one of the values of devin's credentials file (16 bytes or
-# more, as written there): the secret check matches shapes, and this token's shape is not known.
+# d_has_cred <file>: whether <file> holds a value of devin's credentials: those read at the start and
+# those of a file devin wrote in place of the link (a refreshed token). Both sides are compared as
+# written and with everything but letters and digits taken out and letters lower-cased, so a value
+# spaced apart or split by punctuation is found too. The secret check matches shapes, and this token's
+# shape is not known. (A value re-encoded, base64 or reversed, is not found: see README.)
 d_has_cred() {
-  [ -s "$d_root/cred-values" ] && grep -qF -f "$d_root/cred-values" "$1" 2>/dev/null
+  { cat "$d_root/cred-values" 2>/dev/null
+    [ ! -f "$d_root/data/devin/credentials.toml" ] || [ -L "$d_root/data/devin/credentials.toml" ] \
+      || d_cred_values "$d_root/data/devin/credentials.toml"; } > "$d_root/cred-values.now"
+  perl -e '
+    open(my $v, "<", shift) or exit 2; my @vals = grep { length } map { chomp; $_ } <$v>;
+    local $/; open(my $f, "<", shift) or exit 1; my $t = <$f>; $t = "" unless defined $t;
+    (my $nt = lc $t) =~ s/[^a-z0-9]//g;
+    for my $x (@vals) {
+      exit 0 if index($t, $x) >= 0;
+      (my $nx = lc $x) =~ s/[^a-z0-9]//g;
+      exit 0 if length($nx) >= 12 && index($nt, $nx) >= 0;
+    }
+    exit 1' "$d_root/cred-values.now" "$1"
 }
 
 # d_log_checked <title> <file>: append <file> to the judge log only when it holds nothing shaped like a
@@ -200,27 +250,28 @@ d_log_checked() {
 }
 
 # d_refuse_workspace: why devin must not start in $d_ws, or nothing. Devin reads project settings and
-# hooks (.devin, .cognition, .windsurf, .agents; a dangling link counts) from its workspace, every
-# directory above it, and possibly the directories below it (a candidate's own .devin), and a
-# workspace inside a git work tree widens to that tree.
+# hooks (.devin, .cognition, .windsurf, .agents, in any letter case: macOS file systems usually ignore
+# case; a dangling link counts) from its workspace, every directory above it, and possibly the
+# directories below it (a candidate's own .devin), and a workspace inside a git work tree widens to
+# that tree. git runs on the copy's parent, which holds only the copy; a git that cannot tell refuses.
+# The reasons name no absolute path: they reach <out>.meta.json.
 d_refuse_workspace() {
-  local top dir n hit
-  if top="$(vetdd_git_isolated -C "$d_ws" rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
-    printf "devin's workspace is inside a git work tree (%s)" "$top"; return 0
-  fi
-  hit="$(find "$d_ws" \( -name .devin -o -name .cognition -o -name .windsurf -o -name .agents \) -print 2>/dev/null | head -n 1)"
-  if [ -n "$hit" ]; then
-    printf "devin's copy holds %s, a project setting devin could read (hooks could run), so devin does not start" \
-      "$(printf '%s' "${hit#"$d_ws"/}" | vetdd_printable)"
+  local dir n e
+  vetdd_outside_git_worktree "$(dirname "$d_ws")" \
+    || { printf "devin's copy is inside a git work tree, or git cannot tell"; return 0; }
+  if [ -n "$(find "$d_ws" \( -iname .devin -o -iname .cognition -o -iname .windsurf -o -iname .agents \) -print 2>/dev/null | head -n 1)" ]; then
+    printf "devin's copy holds a project setting of Devin's (.devin, .cognition, .windsurf, or .agents, in some letter case) that devin could read (hooks could run), so devin does not start"
     return 0
   fi
   dir="$(dirname "$d_ws")"
   while :; do
-    for n in .devin .cognition .windsurf .agents; do
-      if [ -e "$dir/$n" ] || [ -L "$dir/$n" ]; then
-        printf "%s holds %s, a project setting devin would read (hooks could run), so devin does not start there" "$dir" "$n"
-        return 0
-      fi
+    for e in "$dir"/.* "$dir"/.[!.]*; do
+      [ -e "$e" ] || [ -L "$e" ] || continue
+      n="$(printf '%s' "${e##*/}" | tr 'A-Z' 'a-z')"
+      case "$n" in .devin|.cognition|.windsurf|.agents)
+        printf "a directory above devin's copy holds %s, a project setting devin would read (hooks could run), so devin does not start there" "$n"
+        return 0 ;;
+      esac
     done
     [ "$dir" != / ] || break
     dir="$(dirname "$dir")"
@@ -256,9 +307,11 @@ vetdd_devin_judge() {
     "$d_root/data/devin" "$d_root/tmp" \
     && ln -s "$d_cred" "$d_root/data/devin/credentials.toml" \
     || die "cannot create the directories of $d_root" 1
-  # The credential values, for an exact match against what devin prints (kept in the private root).
-  perl -ne 'while (/"([^"\\\n]{16,})"/g) { print "$1\n" }' "$d_cred" > "$d_root/cred-values" 2>/dev/null \
-    || die "cannot read devin's credentials file" 1
+  # The credential values, for a match against what devin prints (kept in the private root). With
+  # none to match, nothing devin prints can be checked for them: fail closed.
+  d_cred_values "$d_cred" > "$d_root/cred-values"
+  [ -s "$d_root/cred-values" ] \
+    || { fallback_reason="devin's output cannot be checked against its credentials (no value of 12 bytes or more could be read from devin/credentials.toml)"; return 1; }
   d_org="$(vetdd_devin_org_id "${XDG_CONFIG_HOME:-$HOME/.config}/devin/config.json")"
   ( set -C; vetdd_devin_config "$d_org" "$model" > "$d_root/cfg/devin/config.json" ) \
     || die "cannot write devin's config in $d_root/cfg" 1
@@ -284,10 +337,15 @@ vetdd_devin_judge() {
     fallback_reason="devin is not logged in (\`devin auth status\` exited $d_rc; its output is in the judge log when it holds nothing secret); run \`devin auth login\`"
     return 1
   fi
+  # The version that ran, for the record (Devin updates itself; the deny list was measured on 3000.16).
+  d_run_limited 20 "$d_root/version.out" "$d_root/version.err" --version || true
+  devin_version="$(head -n 1 "$d_root/version.out" 2>/dev/null | vetdd_printable)"
   # Read-only from here, and a manifest of the copy as devin gets it: the mode bits only slow a judge
-  # down (the owner can undo them), so the manifest after the run is what decides.
-  chmod -R a-w "$d_ws" || die "cannot make devin's workspace read-only" 1
+  # down (the owner can undo them), so the manifest after the run is what decides. The codex
+  # fallback's input is read-only and checked the same way: a judge that reached it would steer codex.
+  chmod -R a-w "$d_ws" "$jdir" || die "cannot make devin's workspace read-only" 1
   vetdd_devin_manifest "$d_ws" > "$d_root/manifest.before" 2>/dev/null || rm -f "$d_root/manifest.before"
+  vetdd_devin_manifest "$jdir" > "$d_root/jdir.before" 2>/dev/null || rm -f "$d_root/jdir.before"
   printf '=== devin judge (%s) ===\n' "$model" >> "$log"
   d_rc=0
   d_run_limited "$devin_timeout" "$d_root/out.txt" "$d_root/err.txt" --model "$model" --sandbox \
@@ -295,6 +353,11 @@ vetdd_devin_judge() {
     --export "$d_root/export.json" --prompt-file "$d_root/prompt.txt" -p || d_rc=$?
   printf 'devin exit: %s\n' "$d_rc" >> "$log"
   vetdd_devin_manifest "$d_ws" > "$d_root/manifest.after" 2>/dev/null || rm -f "$d_root/manifest.after"
+  vetdd_devin_manifest "$jdir" > "$d_root/jdir.after" 2>/dev/null || rm -f "$d_root/jdir.after"
+  chmod -R u+w "$jdir" 2>/dev/null
+  # A changed judge input is no fallback case: codex would grade what the failed judge changed.
+  [ "$(d_compare_manifests "$d_root/jdir.before" "$d_root/jdir.after")" = match ] \
+    || die "the judge input (the codex fallback's copy) changed while devin ran, or could not be checked; the run is stopped" 3
   # devin's own output goes to the log only when it holds nothing secret-shaped; its export (the files
   # it read, as tool output) stays in the private root and goes with it.
   d_log_checked "devin stderr" "$d_root/err.txt"

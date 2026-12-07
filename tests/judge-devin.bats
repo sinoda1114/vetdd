@@ -34,7 +34,7 @@ setup() {
   mkdir -p "$HOME/.config/devin" "$HOME/.local/share/devin"
   printf '{"devin": {"org_id": "org-test-123"}, "permission_mode": "dangerous", "mcp_servers": {"x": {}}, "read_config_from": {"claude": true}}\n' \
     > "$HOME/.config/devin/config.json"
-  printf 'token = "t"\n' > "$HOME/.local/share/devin/credentials.toml"
+  printf 'windsurf_api_key = "%s"\napi_server_url = "https://server.example.invalid"\n' "test-key-0123456789abcdefghij" > "$HOME/.local/share/devin/credentials.toml"
   # The user's codex file login, for the fallback.
   mkdir -p "$HOME/.codex" && printf '{"token":"t"}\n' > "$HOME/.codex/auth.json"
 
@@ -47,6 +47,7 @@ setup() {
 # auth (out: not logged in), reply.json (the verdict it prints), model (the model the export names).
 d="$(cd "$(dirname "$0")" && pwd)"
 mode="$(cat "$d/mode" 2>/dev/null || echo ok)"
+[ "$1" != --version ] || { echo "devin 3000.16.16 (fake)"; exit 0; }
 if [ "$1" = auth ] && [ "${2:-}" = status ]; then
   env > "$d/seen.auth_env"
   if [ "$(cat "$d/auth" 2>/dev/null)" = out ]; then echo "Not logged in. Run devin auth login"; exit 1; fi
@@ -90,10 +91,20 @@ case "$mode" in
     ( trap '' TERM; exec sleep 60 ) > /dev/null 2>&1 &
     echo $! > "$d/seen.child"
     [ "$mode" = child ] || { echo $$ > "$d/seen.pid"; exec sleep 30; } ;;
-  credrefresh)
+  credrefresh|credrefreshleak)
     # A token refresh that writes a new credentials file in place of the link.
-    printf 'token = "refreshed-token"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
+    printf 'windsurf_api_key = "refreshed-token-0123456789"\napi_server_url = "https://server.example.invalid"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
       && mv -f "$XDG_DATA_HOME/devin/credentials.toml.tmp" "$XDG_DATA_HOME/devin/credentials.toml" ;;
+  credgarbage)
+    # Something that is not a login, left in place of the link.
+    printf 'garbage\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
+      && mv -f "$XDG_DATA_HOME/devin/credentials.toml.tmp" "$XDG_DATA_HOME/devin/credentials.toml" ;;
+  stubborn)
+    # devin itself ignores TERM: only KILL stops it.
+    echo $$ > "$d/seen.pid"; trap '' TERM; exec sleep 30 ;;
+  jdirwrite)
+    # A judge that reaches the codex fallback's input (its path is in a file beside the fake).
+    for j in $(cat "$d/jdir_glob"); do chmod u+w "$j" "$j/rubric.md" 2>/dev/null; echo '## 9. planted' >> "$j/rubric.md"; done ;;
 esac
 named="$model"
 [ "$mode" != mismatch ] || named="swe-1-5"
@@ -106,8 +117,12 @@ fi
 if [ "$mode" = secretout ]; then
   printf 'I read a key: %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789
 fi
-if [ "$mode" = credleak ]; then
-  jq --arg t "$(sed -n 's/^token = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml")" \
+if [ "$mode" = credleak ] || [ "$mode" = credrefreshleak ]; then
+  jq --arg t "$(sed -n 's/^[a-z_]* = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml" | head -n 1)" \
+    '.disagreements = ["read: " + $t]' "$d/reply.json"; exit 0
+fi
+if [ "$mode" = spacedleak ]; then
+  jq --arg t "$(sed -n 's/^[a-z_]* = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml" | head -n 1 | sed 's/./& /g')" \
     '.disagreements = ["read: " + $t]' "$d/reply.json"; exit 0
 fi
 if [ "$mode" = bracketprose ]; then
@@ -611,7 +626,7 @@ JSONC
   echo credrefresh > "$D/mode"
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$HOME/.local/share/devin/credentials.toml")" = 'token = "refreshed-token"' ]
+  [ "$(head -n 1 "$HOME/.local/share/devin/credentials.toml")" = 'windsurf_api_key = "refreshed-token-0123456789"' ]
   [ ! -L "$HOME/.local/share/devin/credentials.toml" ]
 }
 
@@ -670,4 +685,114 @@ JSONC
 @test "r2: the manifest walks with lstat and never runs git in the copy" {
   grep -q 'lstat' "$SCRIPTS/lib/devin-judge.sh"
   ! grep -n 'git[^a-z_]' "$SCRIPTS/lib/devin-judge.sh" | grep -v 'vetdd_git_isolated\|^[0-9]*:#\|\.git\b' | grep -q 'd_ws' || false
+}
+
+# --- Review round 3 (2026-12-07) ---
+
+@test "r3: VETDD_JUDGE_FALLBACK=none authorizes Devin only: a codex judge model (--model or VETDD_MODEL_JUDGE) is refused, not run" {
+  VETDD_JUDGE_FALLBACK=none run judge --model gpt-6.2-sol
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"VETDD_JUDGE_FALLBACK=none"* ]]
+  VETDD_JUDGE_FALLBACK=none VETDD_MODEL_JUDGE=gpt-6.2-sol run judge
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+}
+
+@test "r3: a devin that ignores TERM is killed after the grace period on timeout, and the judge falls back" {
+  echo stubborn > "$D/mode"
+  local t0=$SECONDS
+  VETDD_DEVIN_TIMEOUT=1 run judge
+  expect_fallback "timed out"
+  [ $((SECONDS - t0)) -lt 25 ]
+  if kill -0 "$(cat "$D/seen.pid")" 2>/dev/null; then kill -KILL "$(cat "$D/seen.pid")"; false; fi
+}
+
+@test "r3: a token devin refreshed during the run is checked too: a reply quoting it exits 8" {
+  echo credrefreshleak > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+  ! grep -q 'refreshed-token-0123456789' "$LOG" || false
+}
+
+@test "r3: a reply quoting the credential value with its characters spaced apart exits 8" {
+  echo spacedleak > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+}
+
+@test "r3: when no credential value can be read for the check, devin's output cannot be checked and the judge falls back" {
+  printf 'token = "t"\n' > "$HOME/.local/share/devin/credentials.toml"
+  run judge
+  expect_fallback "cannot be checked"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r3: something that is not a login, left in place of the credentials link, is not written back" {
+  local before; before="$(cat "$HOME/.local/share/devin/credentials.toml")"
+  echo credgarbage > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(cat "$HOME/.local/share/devin/credentials.toml")" = "$before" ]
+}
+
+@test "r3: the new default model name (swe-2-1-high) is a blind word: a candidate naming it stops the judge (exit 4)" {
+  printf 'judged by swe-2-1-high\n' > "$CAND/c1/artifact/README.md"
+  run judge
+  [ "$status" -eq 4 ] || { echo "$output"; false; }
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r3: a project setting of Devin's in any letter case (.Devin, .AGENTS) inside the copy stops devin" {
+  mkdir -p "$CAND/c2/artifact/.Devin"
+  printf '{}\n' > "$CAND/c2/artifact/.Devin/config.json"
+  run judge
+  expect_fallback "project setting"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r3: a git that cannot tell whether a directory is in a work tree (dubious ownership) refuses, not passes" {
+  mkdir -p "$BATS_TEST_TMPDIR/fakegit"
+  printf '#!/bin/sh\necho "fatal: detected dubious ownership in repository" >&2\nexit 128\n' > "$BATS_TEST_TMPDIR/fakegit/git"
+  chmod +x "$BATS_TEST_TMPDIR/fakegit/git"
+  PATH="$BATS_TEST_TMPDIR/fakegit:$PATH" run "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$BATS_TEST_TMPDIR/nogit-out.json" \
+    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r3: the codex fallback's input is read-only and checked while devin runs: a change to it stops the run" {
+  export TMPDIR="$BATS_TEST_TMPDIR/tmpj"
+  mkdir -p "$TMPDIR"
+  printf '%s\n' "$TMPDIR/vetdd-judge.*/judge" > "$D/jdir_glob"
+  echo jdirwrite > "$D/mode"
+  run judge
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+  [[ "$output" == *"judge input"* ]] || { echo "$output"; false; }
+}
+
+@test "r3: the fallback reason in meta holds no absolute path" {
+  local t="$BATS_TEST_TMPDIR/tmpd"
+  mkdir -p "$t"
+  ln -s "$BATS_TEST_TMPDIR/nowhere" "$t/.agents"
+  TMPDIR="$t" run judge
+  expect_fallback ".agents"
+  [[ "$(jq -r '.fallback_reason' "$OUT.meta.json")" != *"$BATS_TEST_TMPDIR"* ]] || { jq . "$OUT.meta.json"; false; }
+}
+
+@test "r3: the devin version is recorded in meta" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.devin_version' "$OUT.meta.json")" = "devin 3000.16.16 (fake)" ]
+}
+
+@test "r3: a hostile output of closed but invalid nested brackets is given up on quickly" {
+  source "$SCRIPTS/lib/json-extract.sh"
+  perl -e 'print "[" x 100000, "x", "]" x 100000, "\n"' > "$BATS_TEST_TMPDIR/hostile.txt"
+  local t0=$SECONDS
+  run vetdd_last_json_object "$BATS_TEST_TMPDIR/hostile.txt"
+  [ "$status" -ne 0 ]
+  [ $((SECONDS - t0)) -lt 15 ]
 }

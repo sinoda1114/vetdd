@@ -47,7 +47,7 @@ cat "$d/v.json"
 rm -rf "$d"
 FAKE
   chmod +x "$BATS_TEST_TMPDIR/fake/devin"
-  mkdir -p "$HOME/.local/share/devin" && printf 'token = "t"\n' > "$HOME/.local/share/devin/credentials.toml"
+  mkdir -p "$HOME/.local/share/devin" && printf 'windsurf_api_key = "test-key-0123456789abcdefghij"\n' > "$HOME/.local/share/devin/credentials.toml"
 }
 
 @test "a clean install runs one slice end to end through the installed copy" {

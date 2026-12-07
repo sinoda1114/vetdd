@@ -11,19 +11,22 @@
 # `models.sh judge-fallback` (gpt-6.2-sol), recording the reason in <out>.meta.json (judge_engine,
 # fallback_from, fallback_reason). The fallback sends the judge input to codex's provider as well:
 # VETDD_JUDGE_FALLBACK=none (default codex) stops the run blocked instead (exit 3), for an agreement
-# (SKILL.md Q4) that authorizes Devin's provider only. A verdict Devin returned that fails its checks is
+# (SKILL.md Q4) that authorizes Devin's provider only; under none a judge model that runs on codex is
+# refused (exit 2), so an inherited VETDD_MODEL_JUDGE cannot send to codex. A verdict Devin returned that fails its checks is
 # not a fallback case (exit 5). When the fallback fails too, the exit code is codex's (3 or 6) and the
 # message names both.
 # Devin works in a copy of its own of the copy below, in a private tree of its own (its home, config,
 # login link, prompt, output, and export are in another), made read-only right before it starts. It does
-# not start when that copy holds .devin, .cognition, .windsurf, or .agents at any depth, when a directory
-# above it does (a dangling link counts), or when the copy is inside a git work tree (git runs with none
-# of the caller's settings, and never inside the copy: vetdd_git_isolated). A manifest of the copy (lstat
+# not start when that copy holds .devin, .cognition, .windsurf, or .agents at any depth and in any letter case, when a directory
+# above it does (a dangling link counts), or when the copy is inside a git work tree or git cannot tell (git
+# runs with none of the caller's settings, on the copy's parent, never inside the copy:
+# vetdd_git_isolated, vetdd_outside_git_worktree). A manifest of the copy (lstat
 # walk: kind, sha256 or link target, path; anything else is "cannot check" and never opened) is taken
 # right before devin starts and again after it exits: a verdict is kept only when they match, since the
-# owner can undo the read-only mode. The executable is resolved to an absolute path first
+# owner can undo the read-only mode. The codex fallback's input is read-only and checked the same way
+# while devin runs; a change to it stops the run (exit 3). The executable is resolved to an absolute path first
 # (VETDD_DEVIN_BIN overrides it; tests use a fake) and starts in a process group of its own, killed with
-# whatever is left in it when devin returns or times out, and by the EXIT trap (INT and TERM exit
+# whatever is left in it when devin returns, sent TERM and then KILL after 5 seconds on a timeout, and by the EXIT trap (INT and TERM exit
 # through it) before the trees go. It runs with --sandbox --permission-mode autonomous
 # --respect-workspace-trust false --process-model in-process -p and an allowlisted environment (as
 # codex's, below): HOME an empty private directory; XDG_CONFIG_HOME a private one holding a
@@ -36,8 +39,10 @@
 # link is written back when the user's file is unchanged); TMPDIR a private one; and TERM=dumb. Devin has
 # no --output-schema: the prompt gets the second block of references/judge-prompt.md (the JSON object
 # alone, with the schema), and the last top-level JSON object of its stdout is the reply
-# (lib/json-extract.sh). A reply that quotes a value of devin's credentials file exits 8 (the secret
-# check knows shapes, not this token's). The verdict is checked against the rubric the judges were given,
+# (lib/json-extract.sh, with bounded work). A reply that quotes a value of devin's credentials file, as
+# read at the start or as refreshed during the run, written as is or with its letters and digits spread
+# apart, exits 8 (the secret check knows shapes, not this token's); when no value can be read for this
+# check, devin is not used. The devin version is recorded in <out>.meta.json (devin_version). The verdict is checked against the rubric the judges were given,
 # by its sha256 (exit 7 when it changed). Known limit: Devin's file-read tools do not honor Read(...)
 # deny rules, so the judge can read outside its copy, as codex's read-only sandbox can; writes and the
 # network are blocked. Devin's stdout, stderr, and `devin auth status` output go to the judge log only
@@ -104,7 +109,7 @@ unset CDPATH
 fallback_reason=""; fallback_from=""; model=""
 die() {
   local msg="$1" code="${2:-2}"
-  if [ -n "$fallback_reason" ] && { [ "$code" = 3 ] || [ "$code" = 6 ]; }; then
+  if [ -n "$fallback_from" ] && { [ "$code" = 1 ] || [ "$code" = 3 ] || [ "$code" = 6 ]; }; then
     msg="the Devin judge ($fallback_from) could not deliver ($fallback_reason), and the Codex fallback ($model) failed too: $msg"
   fi
   printf 'judge.sh: %s\n' "$msg" >&2
@@ -185,12 +190,16 @@ fi
 # fallback model on codex; any other name runs on codex alone.
 # VETDD_JUDGE_FALLBACK: codex (the default) sends the judge input to codex's provider when Devin cannot
 # deliver; none stops the run blocked instead (exit 3), for an agreement (SKILL.md Q4) that authorizes
-# Devin's provider only.
-engine=codex; fallback_model=""; devin_timeout=""; judge_fallback=""
+# Devin's provider only, so with none a judge model that runs on codex (--model, VETDD_MODEL_JUDGE) is
+# refused too, whatever the environment set.
+engine=codex; fallback_model=""; devin_timeout=""
+judge_fallback="${VETDD_JUDGE_FALLBACK:-codex}"
+case "$judge_fallback" in codex|none) ;; *) die "VETDD_JUDGE_FALLBACK must be codex or none (got '$(printf '%s' "$judge_fallback" | vetdd_printable)')" ;; esac
+if ! vetdd_is_devin_model "$model" && [ "$judge_fallback" = none ]; then
+  die "VETDD_JUDGE_FALLBACK=none authorizes Devin only, but the judge model $model runs on codex; pass --model with a swe- model (swe-2-1-high) or drop VETDD_JUDGE_FALLBACK=none"
+fi
 if vetdd_is_devin_model "$model"; then
   engine=devin
-  judge_fallback="${VETDD_JUDGE_FALLBACK:-codex}"
-  case "$judge_fallback" in codex|none) ;; *) die "VETDD_JUDGE_FALLBACK must be codex or none (got '$(printf '%s' "$judge_fallback" | vetdd_printable)')" ;; esac
   fallback_model="$("$here/models.sh" judge-fallback)" || die "invalid VETDD_MODEL_JUDGE_FALLBACK"
   devin_timeout="${VETDD_DEVIN_TIMEOUT:-1200}"
   case "$devin_timeout" in ""|*[!0-9]*|0*) die "VETDD_DEVIN_TIMEOUT must be a positive whole number of seconds (got '$(printf '%s' "$devin_timeout" | vetdd_printable)')" ;; esac
@@ -310,11 +319,12 @@ keep_login() {
 # The private directories, removed on exit (codex's after its login is written back).
 # A devin still running (an interrupt, a TERM from the caller) is stopped first, so it never writes
 # into a directory being removed or into the next run's log. INT and TERM exit through the EXIT trap.
-priv=""; work=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""
+priv=""; work=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 cleanup() {
   vetdd_devin_remove
   [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }
-  [ -z "$work" ] || rm -rf "$work"
+  # The judge input is read-only while devin runs: write back first.
+  [ -z "$work" ] || { chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; }
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -391,8 +401,8 @@ codex_private() ( clear_codex_env && exec "$codex" "$@" )
 work="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-judge.XXXXXX")" || die "cannot create a temporary directory" 1
 jdir="$work/judge"
 mkdir "$jdir" "$work/args" || die "cannot create $jdir" 1
-! vetdd_git_isolated -C "$jdir" rev-parse --show-toplevel >/dev/null 2>&1 \
-  || die "the temporary directory $work is inside a git repository; set TMPDIR to a directory outside any repository" 1
+vetdd_outside_git_worktree "$work" \
+  || die "the temporary directory $work is inside a git repository, or git cannot tell; set TMPDIR to a directory outside any repository" 1
 IFS=, read -r -a label_list <<< "$labels"
 for l in "${label_list[@]}"; do
   cp -R "$cand/$l" "$jdir/$l" || die "cannot copy $cand/$l" 1
@@ -566,9 +576,10 @@ done
 # (the name earlier records used). A Devin model names its effort, so effort is null there.
 jq -n --arg model "$model" --arg effort "$effort" --arg invoked_at "$invoked_at" --arg log "$log" \
   --argjson allowed "$allowed" --argjson awords "$awords" --arg rubric_sum "$rubric_sum" \
-  --arg engine "$engine" --arg reason "$fallback_reason" --arg from "$fallback_from" \
+  --arg engine "$engine" --arg reason "$fallback_reason" --arg from "$fallback_from" --arg dver "$devin_version" \
   '{model: $model, effort: (if $engine == "devin" then null else $effort end), invoked_at: $invoked_at,
     family: (if $engine == "devin" then "cognition" else "codex" end), judge_engine: $engine,
+    devin_version: (if $dver == "" then null else $dver end),
     fallback_from: (if $from == "" then null else $from end),
     fallback_reason: (if $reason == "" then null else $reason end), log: $log,
     allowed_secrets: $allowed, allowed_words: $awords, rubric_sha256: $rubric_sum}' > "$out.meta.json" \
