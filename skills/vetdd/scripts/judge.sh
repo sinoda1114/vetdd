@@ -61,13 +61,13 @@
 # and the run id. A final verdict (no variants.json) has no label-to-variant map to hide, so no
 # absolute path is refused there. Render references/judge-prompt.md; run Devin (above), or, for a
 # codex model or the fallback, `codex exec` read-only with
-# -C set to the copy and schemas/verdict.schema.json, isolated from the user's codex setup: a second
-# private temporary directory holds its CODEX_HOME, with only a link to the user's auth.json (from
-# $CODEX_HOME, else ~/.codex; a refreshed token is written back; a keyring login stops with exit 3),
-# and its HOME, an empty directory beside it (a codex that cannot start there, such as one behind a
-# node version manager's shim, stops with exit 3 before exec), the login is kept in that file whatever codex's default store, and
+# -C set to the copy and schemas/verdict.schema.json, isolated from the user's codex setup: it runs on
+# the user's CODEX_HOME ($CODEX_HOME, else ~/.codex) for its login (a keyring login stops with exit 3;
+# a config.toml that sends codex to another provider or endpoint stops with exit 3), with HOME a
+# private empty directory (a codex that cannot start there, such as one behind a node version
+# manager's shim, stops with exit 3 before exec), the login kept in that file whatever codex's default store, and
 # exec runs --ephemeral
-# --ignore-user-config --ignore-rules with web search off and the core environment only, so the user's
+# --ignore-user-config --ignore-rules with notify off, no project docs, web search off, and the core environment only, so the user's
 # config (MCP servers, tools, a model provider of their own), AGENTS.md, personal skills, rules, and
 # sessions never reach the judge; refuse the reply if it holds a secret-shaped
 # string (lib/secret-patterns.sh, every kind: --allow-secrets covers input only); write the reply verbatim to
@@ -93,7 +93,7 @@
 # Defaults: --model `models.sh judge`, --effort `models.sh judge-effort` (codex only; a Devin model
 # names its effort); both are validated by models.sh. VETDD_CODEX_BIN overrides the codex binary (tests use a fake). codex runs with an
 # allowlisted environment (PATH, user, locale, terminal, proxy, and CA variables, plus the names in
-# VETDD_JUDGE_KEEP_ENV), with HOME and CODEX_HOME the private ones.
+# VETDD_JUDGE_KEEP_ENV), with HOME the private one and CODEX_HOME the user's.
 # Exit: 0 verdict written and checked; 1 a local step failed (temporary directory, copy, write);
 #       2 usage error; 3 codex missing, unable to start with the private HOME, without the isolation
 #       flags, too old for the model, or not logged in, or an environment entry that cannot be cleared for it;
@@ -281,7 +281,7 @@ done
 keep_names=" $keep_default ${keep_extra[*]+${keep_extra[*]}} "
 compgen -e > /dev/null 2>&1 || die "this bash has no compgen, which judge.sh needs to clear codex's environment" 1
 # Run only in a subshell. export -n, not unset: judge.sh's own variables keep their values even when
-# the caller exported the same names (codex, jhome), and a readonly one leaves the environment too.
+# the caller exported the same names (codex, judge_home), and a readonly one leaves the environment too.
 # No local: a local name would hide a caller's exported variable of the same name (n, f, e), and
 # export -n would reach only the local. These functions run in a subshell, so their globals stay there.
 clear_caller_env() {
@@ -293,7 +293,7 @@ clear_caller_env() {
 }
 clear_codex_env() {
   clear_caller_env
-  export HOME="$judge_home" CODEX_HOME="$jhome"
+  export HOME="$judge_home" CODEX_HOME="$user_home"
 }
 # env_left <clear function> <the names it sets>: what a child would get, read from one (env -0): an
 # entry bash cannot drop (a name that is not a variable name passes through it) stops the judge here,
@@ -311,26 +311,7 @@ env_left() {
   done < <(env -0)
   [ "$seen_home" = 1 ]
 }
-# A token codex refreshes may come back as a file in place of the link (written aside, then renamed):
-# write it back, or the user's login keeps the spent token. Only a JSON object, only when the user's
-# file is as it was at the start (their own codex may have refreshed it meanwhile), and atomically: a
-# private file in a directory made with mktemp -d beside the link's target (a name nobody can predict), renamed
-# over it, so a link the user keeps stays a link.
-login_note() { printf 'judge.sh: codex refreshed its login during the judge run; %s. If codex then says you are logged out, run `codex login`\n' "$1" >&2; }
-keep_login() {
-  [ -f "$jhome/auth.json" ] && [ ! -L "$jhome/auth.json" ] || return 0
-  local t="$user_home/auth.json" l n=0
-  jq -e 'type == "object"' "$jhome/auth.json" >/dev/null 2>&1 || { login_note "it is not a JSON object, so it was not written back"; return 0; }
-  [ "$(vetdd_sha256 "$t" 2>/dev/null)" = "$auth_sum" ] || { login_note "your auth.json changed meanwhile, so yours was kept"; return 0; }
-  while [ -L "$t" ] && [ "$n" -lt 20 ]; do
-    l="$(readlink "$t")"; case "$l" in /*) t="$l" ;; *) t="${t%/*}/$l" ;; esac; n=$((n + 1))
-  done
-  local tmpd=""
-  { tmpd="$(mktemp -d "$t.XXXXXX")" && (umask 077 && cp "$jhome/auth.json" "$tmpd/auth.json") && mv -f "$tmpd/auth.json" "$t"; } \
-    || login_note "it could not be written back to $t"
-  [ -z "$tmpd" ] || rm -rf "$tmpd"
-}
-# The private directories, removed on exit (codex's after its login is written back).
+# The private directories, removed on exit.
 # A devin still running (an interrupt, a TERM from the caller) is stopped first, so it never writes
 # into a directory being removed or into the next run's log. INT and TERM exit through the EXIT trap.
 # Every name the cleanup reads is set here, before the traps: a value from the caller's environment
@@ -338,10 +319,10 @@ keep_login() {
 priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 # The names the login checks read (vetdd_login_values) too: a caller's exported user_home or d_cred
 # never decides which logins a reply is checked against.
-user_home=""; jhome=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
+user_home=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
 cleanup() {
   vetdd_devin_remove
-  [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }
+  [ -z "$priv" ] || rm -rf "$priv"
   # The judge input was read-only only while devin ran; vetdd_devin_remove gave the write bit back.
   [ -z "$work" ] || rm -rf "$work"
 }
@@ -349,35 +330,96 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# codex_config_check <python> <config.toml>: print why codex must not run on it and return 1, or
+# return 0. What counts is the setting in effect: the top level with the table of the selected profile
+# (profile = "<name>", [profiles.<name>]) over it. A model_provider other than openai, or
+# openai_base_url, chatgpt_base_url, or forced_chatgpt_workspace_id, refuses; a provider only defined
+# ([model_providers.x]) does not. A file that cannot be read as TOML refuses too.
+codex_config_check() {
+  "$1" -I -c '
+import sys, tomllib
+try:
+    with open(sys.argv[1], "rb") as f:
+        c = tomllib.load(f)
+except Exception:
+    print("cannot be read as TOML"); sys.exit(1)
+eff = dict(c)
+prof = c.get("profile")
+if prof is not None:
+    profs = c.get("profiles", {})
+    if not isinstance(prof, str) or not isinstance(profs, dict) or not isinstance(profs.get(prof), dict):
+        print("selects a profile that cannot be read"); sys.exit(1)
+    eff.update(profs[prof])
+bad = []
+if eff.get("model_provider", "openai") != "openai":
+    bad.append("model_provider")
+bad += [k for k in ("openai_base_url", "chatgpt_base_url", "forced_chatgpt_workspace_id") if k in eff]
+if bad:
+    print("sets " + ", ".join(bad)); sys.exit(1)
+' "$2" 2>/dev/null
+}
+
+# codex_config_refusal <codex home>: print why codex must not run and return 1, or return 0. The
+# files read: <codex home>/config.toml, and every .codex/config.toml from the working directory and
+# from the judge's copy up to / (a project's config; --ignore-user-config does not load it on codex
+# 0.171.0, but a later codex might). No file: no python is needed. Otherwise the first of python3.14
+# to python3.11 and python3 that can import tomllib reads them; none refuses.
+codex_config_refusal() {
+  local files="" f d py="" c why
+  [ ! -e "$1/config.toml" ] || files="$1/config.toml"
+  for d in "$PWD" "$jdir"; do
+    d="$(cd "$d" 2>/dev/null && pwd -P)" || continue
+    while :; do
+      f="$d/.codex/config.toml"
+      if [ -e "$f" ]; then
+        case "
+$files
+" in *"
+$f
+"*) ;; *) files="$files
+$f" ;; esac
+      fi
+      [ "$d" != / ] || break
+      d="$(dirname "$d")"
+    done
+  done
+  files="$(printf '%s\n' "$files" | sed '/^$/d')"
+  [ -n "$files" ] || return 0
+  for c in python3.14 python3.13 python3.12 python3.11 python3; do
+    command -v "$c" > /dev/null 2>&1 && "$c" -I -c 'import tomllib' > /dev/null 2>&1 && { py="$c"; break; }
+  done
+  [ -n "$py" ] || { printf '%s cannot be checked: no python3 with tomllib (3.11 or later) was found' "$(printf '%s' "$files" | head -n 1)"; return 1; }
+  while IFS= read -r f; do
+    why="$(codex_config_check "$py" "$f")" || { printf '%s %s' "$f" "${why:-cannot be checked}"; return 1; }
+  done <<< "$files"
+  return 0
+}
+
 # codex_preflight: check codex and lend it the user's login, for the codex judge (a codex model, or the
 # fallback when Devin could not deliver). Every failure stops with exit 3 (1 for a local step).
 codex_preflight() {
   command -v "$codex" >/dev/null 2>&1 \
     || die "codex CLI not found ($codex); install it (npm install -g @openai/codex) or set VETDD_CODEX_BIN" 3
-  # The judge runs with a CODEX_HOME of its own that holds only a link to the user's auth.json: the
-  # user's config (MCP servers, tools), instructions (AGENTS.md), rules, and sessions never reach it. Its
-  # HOME is another directory of its own, empty, so ~/auth.json is not there either.
-  # It keeps no secret from the judge: the read-only sandbox reads the whole disk, the link included, as
-  # it could read the user's auth.json before; the reply's secret check covers what the judge quotes.
-  # A login kept in the OS keyring is filed under the user's CODEX_HOME and cannot be lent this way.
+  # codex runs on the user's own CODEX_HOME, so it uses its login and its locks as the user's codex
+  # does (a refreshed token is written in place). exec --ignore-user-config does not read the
+  # user's config.toml (MCP servers, notify, providers): codex 0.171.0 starts no MCP server with it.
+  # Its HOME is a directory of its own, empty (no personal skills under ~/.agents/skills).
   user_home="${CODEX_HOME:-}"
   [ -n "$user_home" ] || { [ -n "${HOME:-}" ] || die "neither CODEX_HOME nor HOME is set; cannot find the codex login" 3; user_home="$HOME/.codex"; }
   case "$user_home" in /*) ;; *) user_home="$PWD/$user_home" ;; esac
   [ -f "$user_home/auth.json" ] \
-    || die "the judge needs codex's file login, and $user_home/auth.json is missing (a keyring login cannot reach the judge's private CODEX_HOME); set cli_auth_credentials_store = \"file\" in $user_home/config.toml and run \`codex login\`" 3
-  # The user's login as it was at the start, as a sha256 the write-back below compares with (a cksum can
-  # collide; no copy of the login is kept anywhere).
-  auth_sum="$(vetdd_sha256 "$user_home/auth.json")" || die "cannot read $user_home/auth.json" 3
+    || die "the judge needs codex's file login, and $user_home/auth.json is missing (the judge runs codex with the file store, whatever config.toml says); set cli_auth_credentials_store = \"file\" in $user_home/config.toml and run \`codex login\`" 3
+  # --ignore-user-config drops the user's provider settings too, so the judge would go to OpenAI's
+  # default endpoint: a config.toml that sends codex elsewhere stops the judge instead.
+  why="$(codex_config_refusal "$user_home")" || die "codex is not run: $why, which the judge ignores (it runs codex with --ignore-user-config, on OpenAI's default endpoint); judge with Devin, or run codex without that setting" 3
   # The login's values as they are at the start, in memory, for the reply check (codex may refresh
   # them during the run).
   c_cred_init="$c_cred_init
 $(vetdd_codex_values "$user_home/auth.json")"
-  # One private directory (0700) holds the judge's CODEX_HOME and its HOME.
+  # One private directory (0700) holds the judge's HOME.
   priv="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-codex.XXXXXX")" || die "cannot create a temporary directory" 1
-  jhome="$priv/codex"; judge_home="$priv/home"
-  mkdir "$jhome" "$judge_home" || { rm -rf "$priv"; die "cannot create $jhome" 1; }
-  ln -s "$user_home/auth.json" "$jhome/auth.json" || die "cannot link the codex login into $jhome" 1
-  export CODEX_HOME="$jhome"
+  judge_home="$priv/home"
+  mkdir "$judge_home" || { rm -rf "$priv"; die "cannot create $judge_home" 1; }
   # Every codex call from here runs with the private HOME too, so codex is checked to start there before
   # exec. A codex that starts through a node version manager's shim (an npm install under mise, asdf,
   # Volta) looks for its versions under $HOME and fails there: it stops here with a clear message, not in
@@ -565,7 +607,7 @@ if [ "$engine" = codex ]; then
   # gets the core variables only (HOME, PATH, USER, ...): CODEX_HOME and the caller's own stay out.
   # The -c keys are read, not ignored: codex 0.159.1 refuses an unknown value of each (measured).
   codex_private exec -s read-only -C "$jdir" -m "$model" -c "model_reasoning_effort=\"$effort\"" \
-    --ephemeral --ignore-user-config --ignore-rules -c 'web_search="disabled"' -c 'shell_environment_policy.inherit="core"' \
+    --ephemeral --ignore-user-config --ignore-rules -c 'notify=[]' -c project_doc_max_bytes=0 -c 'web_search="disabled"' -c 'shell_environment_policy.inherit="core"' \
     -c 'cli_auth_credentials_store="file"' \
     --skip-git-repo-check --output-schema "$skill/schemas/verdict.schema.json" -o "$work/reply.json" \
     < "$work/prompt.txt" > "$work/codex.out" 2>&1
@@ -576,7 +618,7 @@ if [ "$engine" = codex ]; then
   if [ "$rc" -ne 0 ]; then
     # Control characters stripped so the output cannot drive the terminal.
     if [ -n "$codex_shown" ]; then grep -v 'rmcp::transport' "$work/codex.out" | tail -n 5 | vetdd_printable >&2
-    else printf "judge.sh: codex's output was held back from the log and the terminal (it holds text shaped like a secret)\n" >&2; fi
+    else printf "judge.sh: codex's output was held back from the log and the terminal (%s)\n" "$d_held_why" >&2; fi
     die "codex exec failed (exit $rc); full output in $log. codex runs with an allowlisted environment (PATH, locale, proxy, SSL_CERT_FILE, CODEX_CA_CERTIFICATE): if it needs another variable of yours, name it in VETDD_JUDGE_KEEP_ENV" 6
   fi
   # A codex that exits 0 but writes no reply is a failed judge, not a reply to check for logins.
@@ -604,7 +646,15 @@ fi
 # secret shape or an encoded run replaced by "[held: N characters]"; when the result still holds one
 # (a key, a number), only why and how long: the reply is never kept whole.
 hold_reply() {
-  local paths p v hit idx='[]' i=0
+  local paths p hit idx='[]' i=0 h="$work/held.json" bytes
+  bytes="$(wc -c < "$work/reply.json" | tr -d ' ')"
+  # Built and checked in the work area (removed on exit); only a result that passed is copied out.
+  if ! jq -e . "$work/reply.json" > /dev/null 2>&1; then
+    jq -n --argjson b "$bytes" '{held: "the reply is not JSON and holds text shaped like a secret; it is not kept", bytes: $b}' > "$h" \
+      || die "cannot keep the reply at $1" 1
+    ( umask 077 && rm -f "$1" && cp "$h" "$1" ) || die "cannot keep the reply at $1" 1
+    return 0
+  fi
   paths="$(jq -c '[paths(strings)] | .[]' "$work/reply.json")" || die "cannot read the reply to hold it" 1
   while IFS= read -r p; do
     [ -n "$p" ] || continue
@@ -615,14 +665,15 @@ hold_reply() {
     i=$((i + 1))
   done <<< "$paths"
   rm -f "$work/held.value"
-  ( umask 077 && rm -f "$1" && jq --argjson idx "$idx" '. as $r | reduce ([paths(strings)] | to_entries[]
+  jq --argjson idx "$idx" '. as $r | reduce ([paths(strings)] | to_entries[]
       | select(.key as $k | $idx | index($k))) as $e ($r; setpath($e.value; "[held: \(getpath($e.value) | length) characters]"))' \
-      "$work/reply.json" > "$1" ) || die "cannot keep the reply at $1" 1
-  if [ -n "$(vetdd_find_secrets judge-reply < "$1")" ] || [ -n "$(vetdd_encoded_runs "$1" "$jdir" "$work/prompt.txt")" ]; then
-    ( umask 077 && jq -n --arg b "$(wc -c < "$work/reply.json" | tr -d ' ')" \
-      '{held: "the reply holds text shaped like a secret outside its strings; it is not kept", bytes: ($b | tonumber)}' > "$1" ) \
+      "$work/reply.json" > "$h" || die "cannot keep the reply at $1" 1
+  if [ -n "$(vetdd_find_secrets judge-reply < "$h")" ] || [ -n "$(vetdd_encoded_runs "$h" "$jdir" "$work/prompt.txt")" ]; then
+    jq -n --argjson b "$bytes" \
+      '{held: "the reply holds text shaped like a secret outside its strings; it is not kept", bytes: $b}' > "$h" \
       || die "cannot keep the reply at $1" 1
   fi
+  ( umask 077 && rm -f "$1" && cp "$h" "$1" ) || die "cannot keep the reply at $1" 1
 }
 
 reply_hits="$(vetdd_find_secrets judge-reply < "$work/reply.json")" \

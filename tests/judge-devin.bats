@@ -10,6 +10,8 @@ load helpers/eval_fixtures
 
 setup() {
   isolate_git
+  # judge.sh reads every .codex/config.toml from the working directory up: not the developer's own.
+  cd "$BATS_TEST_TMPDIR"
   unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT CODEX_HOME \
     XDG_CONFIG_HOME XDG_DATA_HOME VETDD_DEVIN_TIMEOUT VETDD_JUDGE_KEEP_ENV
   make_candidates
@@ -210,6 +212,9 @@ if [ "$mode" = codexupdate ]; then
   printf '{"tokens":{"access_token":"codex-new-0123456789abcdef"}}\n' > "$(cat "$d/codex_auth_path")"
   jq --arg t "$(cat "$d/leak")" '.disagreements = ["read: " + $t]' "$d/reply.json"; exit 0
 fi
+if [ "$mode" = keysecret ]; then
+  jq --arg k "$(printf '%s_%s' ghp abcdefghijklmnopqrstuvwxyz0123456789)" '.extra = {($k): 1}' "$d/reply.json"; exit 0
+fi
 if [ "$mode" = credtarget ]; then
   jq '.disagreements = ["read: target-token-0123456789"]' "$d/reply.json"; exit 0
 fi
@@ -260,6 +265,20 @@ echo "Done."
 FAKE
   chmod +x "$D/devin"
   export VETDD_DEVIN_BIN="$D/devin"
+  # A fake sandbox-exec: it keeps the profile and the argv it got, then runs the rest as given.
+  SBX="$BATS_TEST_TMPDIR/fakesbx"
+  mkdir -p "$SBX"
+  cat > "$SBX/sandbox-exec" <<'FAKE'
+#!/bin/sh
+d="$(cd "$(dirname "$0")" && pwd)"
+[ "$1" = -f ] || { echo "fake sandbox-exec: expected -f <profile>" >&2; exit 64; }
+cp "$2" "$d/seen.sb"
+printf '%s\n' "$@" >> "$d/seen.argv"
+shift 2
+exec "$@"
+FAKE
+  chmod +x "$SBX/sandbox-exec"
+  export VETDD_SANDBOX_EXEC="$SBX/sandbox-exec"
 
   C="$BATS_TEST_TMPDIR/fakecodex"
   mkdir -p "$C"
@@ -277,6 +296,10 @@ cat > /dev/null
 [ ! -f "$d/say" ] || printf 'codex says: %s\n' "$(cat "$d/say")"
 [ "$(cat "$d/mode" 2>/dev/null)" != fail ] || { echo "fake codex: simulated failure" >&2; exit 1; }
 [ "$(cat "$d/mode" 2>/dev/null)" != noreply ] || exit 0
+if [ "$(cat "$d/mode" 2>/dev/null)" = badjson ]; then
+  out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+  printf 'not json: %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789 > "$out"; exit 0
+fi
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
 if [ -f "$d/refresh" ]; then
@@ -1360,6 +1383,7 @@ b"
   clear_caller_env() { :; }
   d_ws="$BATS_TEST_TMPDIR"; d_root="$BATS_TEST_TMPDIR/root"; mkdir -p "$d_root"; d_cwd=""
   d_perl="$(command -v perl)"; d_path="/bin/echo; touch $BATS_TEST_TMPDIR/pwned"
+  d_sbx="$SBX/sandbox-exec"; : > "$d_root/devin.sb"
   d_run_limited 5 "$BATS_TEST_TMPDIR/o" "$BATS_TEST_TMPDIR/e" || true
   [ ! -e "$BATS_TEST_TMPDIR/pwned" ]
 }
@@ -1513,4 +1537,130 @@ folds_long_s() {
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r12: a directory above the copy owned by another user (not root) keeps devin from starting" {
+  mkdir -p "$BATS_TEST_TMPDIR/fakeid"
+  printf '#!/bin/sh\n[ "$1" = -u ] && { echo 4242; exit 0; }\nexec /usr/bin/id "$@"\n' > "$BATS_TEST_TMPDIR/fakeid/id"
+  chmod +x "$BATS_TEST_TMPDIR/fakeid/id"
+  PATH="$BATS_TEST_TMPDIR/fakeid:$PATH" run judge
+  expect_fallback "another user"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r12: a verdict object that misses a required key goes to the schema check (exit 5), not to codex" {
+  jq -c 'del(.labels)' "$D/reply.json" > "$D/agentmsg"
+  run judge
+  [ "$status" -eq 5 ] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+}
+
+@test "r12: a secret-shaped key in a held reply never reaches the file beside the log, even when the run is killed meanwhile" {
+  echo keysecret > "$D/mode"
+  local real_jq; real_jq="$(command -v jq)"
+  mkdir -p "$BATS_TEST_TMPDIR/badjq"
+  # judge.sh is killed (KILL: no trap) right after the strings are masked, before the masked reply
+  # (whose key still holds the hit) is checked again.
+  printf '#!/bin/sh\ncase "$*" in *setpath*) "%s" "$@"; p="$(ps -o ppid= -p $PPID | tr -d " ")"; kill -KILL "$p" "$PPID"; exit 1 ;; esac\nexec "%s" "$@"\n' "$real_jq" "$real_jq" > "$BATS_TEST_TMPDIR/badjq/jq"
+  chmod +x "$BATS_TEST_TMPDIR/badjq/jq"
+  PATH="$BATS_TEST_TMPDIR/badjq:$PATH" run judge
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  if [ -e "${LOG%.log}.reply.json" ] && grep -q 'ghp_' "${LOG%.log}.reply.json"; then false; fi
+}
+
+@test "r12: a reply that is not JSON but holds a secret shape exits 8, with only why and how long kept" {
+  echo badjson > "$C/mode"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  if grep -q 'ghp_' "${LOG%.log}.reply.json"; then false; fi
+  jq -e '.bytes' "${LOG%.log}.reply.json" > /dev/null
+}
+
+@test "r12: codex output held back for its size is reported for its size, not as a secret" {
+  perl -e 'print "x " x 600000' > "$C/say"
+  echo fail > "$C/mode"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 6 ] || { echo "$output"; false; }
+  [[ "$output" == *"over"*"bytes"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"shaped like a secret"* ]] || { echo "$output"; false; }
+}
+
+@test "r12: an encoded run is never passed to grep as an argument" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local real_grep; real_grep="$(command -v grep)"
+  mkdir -p "$BATS_TEST_TMPDIR/spy" "$BATS_TEST_TMPDIR/in"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/grep.args"\nexec "%s" "$@"\n' "$BATS_TEST_TMPDIR" "$real_grep" > "$BATS_TEST_TMPDIR/spy/grep"
+  chmod +x "$BATS_TEST_TMPDIR/spy/grep"
+  printf 'nothing here\n' > "$BATS_TEST_TMPDIR/in/a.txt"
+  printf 'x dGhpcyBpcyBhIHNlY3JldCB0b2tlbiB2YWx1ZSAwMTIzNDU2Nzg5QUJDREVGRw== y\n' > "$BATS_TEST_TMPDIR/r.txt"
+  PATH="$BATS_TEST_TMPDIR/spy:$PATH" run vetdd_encoded_runs "$BATS_TEST_TMPDIR/r.txt" "$BATS_TEST_TMPDIR/in"
+  [[ "$output" == *"encoded-run"* ]] || { echo "$output"; false; }
+  [ -f "$BATS_TEST_TMPDIR/grep.args" ] || { echo "grep was not called"; false; }
+  if grep -q 'dGhpcyBp' "$BATS_TEST_TMPDIR/grep.args"; then cat "$BATS_TEST_TMPDIR/grep.args"; false; fi
+}
+
+@test "r12: the suite runs with a TMPDIR that only the user can write, up to the root" {
+  . "$BATS_TEST_DIRNAME/helpers/private-tmp.bash"
+  run vetdd_private_ancestors "$BATS_TEST_TMPDIR"
+  [ "$status" -eq 0 ] || { echo "BATS_TEST_TMPDIR is under a directory others can write: run the suite with npm test (tests/run-bats.sh). $output"; false; }
+}
+
+@test "r12: a plugin.json (any letter case) in devin's copy keeps devin from starting; codex judges" {
+  mkdir -p "$CAND/c1/artifact/.github/plugin"
+  printf '{}\n' > "$CAND/c1/artifact/.github/plugin/Plugin.JSON"
+  run judge
+  expect_fallback "plugin"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r12: a .claude-plugin or .devin-plugin folder in devin's copy keeps devin from starting" {
+  mkdir -p "$CAND/c1/artifact/.Devin-Plugin"
+  run judge
+  expect_fallback "plugin"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r12: other repository plugin names (marketplace.json, gemini-extension.json, .cursor-plugin) keep devin from starting" {
+  # .claude-plugin and .codex-plugin hold a model word: the blind check refuses them before devin.
+  local n
+  for n in plugins/Marketplace.json plugins/API_marketplace.json gemini-extension.json .gemini-extension-install.json .Cursor-Plugin/x; do
+    rm -rf "$CAND/c1/artifact/extra" "$D/seen.args" "$C/seen.args" "$OUT" "$OUT.meta.json"
+    mkdir -p "$(dirname "$CAND/c1/artifact/extra/$n")"
+    printf '{}\n' > "$CAND/c1/artifact/extra/$n"
+    run judge
+    expect_fallback "plugin" || { echo "$n"; false; }
+    [ ! -e "$D/seen.args" ] || { echo "$n"; false; }
+  done
+}
+
+@test "r12: every devin call runs under sandbox-exec with a profile that lets it start devin and nothing else" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+  local real lits; real="$(cd "$D" && pwd -P)/devin"
+  lits="(literal \"$D/devin\")"; [ "$real" = "$D/devin" ] || lits="$lits (literal \"$real\")"
+  [ "$(cat "$SBX/seen.sb")" = "$(printf '(version 1)\n(allow default)\n(deny process-exec)\n(allow process-exec %s)' "$lits")" ] \
+    || { cat "$SBX/seen.sb"; false; }
+  # auth status, plugins list, --version, and the judge: each wrapped, devin right after the profile.
+  [ "$(grep -c '^-f$' "$SBX/seen.argv")" -eq 4 ] || { cat "$SBX/seen.argv"; false; }
+  [ "$(awk 'p == 2 { print; p = 0; next } p == 1 { p = 2; next } $0 == "-f" { p = 1 }' "$SBX/seen.argv" | sort -u)" = "$D/devin" ]
+}
+
+@test "r12: without sandbox-exec (a Linux runner) devin is not started; codex judges" {
+  VETDD_SANDBOX_EXEC="$BATS_TEST_TMPDIR/no-such-sandbox-exec" run judge
+  expect_fallback "sandbox-exec"
+  [ ! -e "$D/seen.args" ]
+  [ ! -e "$D/seen.auth_env" ]
+}
+
+@test "r12: the sandbox profile names devin and its real path as JSON strings (quotes and backslashes escaped)" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local dir="$BATS_TEST_TMPDIR/we\"ird\\dir"
+  mkdir -p "$dir" "$BATS_TEST_TMPDIR/l"
+  printf '#!/bin/sh\n' > "$dir/devin" && chmod +x "$dir/devin"
+  ln -s "$dir/devin" "$BATS_TEST_TMPDIR/l/devin"
+  vetdd_devin_sandbox_profile "$BATS_TEST_TMPDIR/l/devin" "$BATS_TEST_TMPDIR/p.sb"
+  local want
+  want="$(jq -rn --arg a "$BATS_TEST_TMPDIR/l/devin" --arg b "$(cd "$dir" && pwd -P)/devin" '"(allow process-exec (literal \($a | tojson)) (literal \($b | tojson)))"')"
+  [ "$(sed -n 4p "$BATS_TEST_TMPDIR/p.sb")" = "$want" ] || { cat "$BATS_TEST_TMPDIR/p.sb"; echo "$want"; false; }
 }

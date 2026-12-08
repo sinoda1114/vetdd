@@ -9,6 +9,8 @@ load helpers/eval_fixtures
 
 setup() {
   isolate_git
+  # judge.sh reads every .codex/config.toml from the working directory up: not the developer's own.
+  cd "$BATS_TEST_TMPDIR"
   make_candidates
   printf '{"c1": "alpha-lane", "c2": "beta-lane"}\n' > "$BATS_TEST_TMPDIR/run/variants.json"
   RUBRIC="$BATS_TEST_TMPDIR/rubric.md"
@@ -557,7 +559,7 @@ write_reply_with_token() {
   [ "$status" -eq 8 ]
   [[ "$output" == *"secret: github-token"* ]]
   [[ "$output" == *"the judge's reply holds text shaped like a secret; it was not written to $OUT"* ]]
-  [[ "$output" == *"Read the judge log (${LOG%.log}.attempt."* ]]
+  [[ "$output" == *"Read the judge log (${LOG%.log}.attempt."* ]] || { echo "$output"; false; }
   # M1: the reply is kept beside the log (gitignored, outside the run directory) for that reading.
   [ -s "${LOG%.log}.reply.json" ]
   [[ "$output" == *"${LOG%.log}.reply.json"* ]]
@@ -654,17 +656,107 @@ user_codex_home() {
   export CODEX_HOME="$h"
 }
 
-@test "#2: the judge runs with a private CODEX_HOME holding only the user's auth, never their config, instructions, or rules" {
+@test "r12: codex runs on the user's own CODEX_HOME with --ignore-user-config, notify off, and no project docs" {
   user_codex_home
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$FAKE_SEEN.home.exec")" = "auth.json" ]
-  [ "$(cat "$FAKE_SEEN.home.login")" = "auth.json" ]
-  ! grep -q "$BATS_TEST_TMPDIR/user-codex\$" "$FAKE_SEEN.homes" || false
-  # The private home is gone after the run; the user's is untouched.
-  local h; h="$(awk '$1 == "exec" { print $2 }' "$FAKE_SEEN.homes")"
-  [ ! -e "$h" ]
-  [ -f "$CODEX_HOME/AGENTS.md" ] && [ -f "$CODEX_HOME/config.toml" ]
+  [ "$(awk '$1 == "exec" { print $2 }' "$FAKE_SEEN.homes")" = "$BATS_TEST_TMPDIR/user-codex" ]
+  grep -qx -- '--ignore-user-config' "$FAKE_ARGS"
+  grep -qx 'notify=\[\]' "$FAKE_ARGS"
+  grep -qx 'project_doc_max_bytes=0' "$FAKE_ARGS"
+  # The user's CODEX_HOME is left as it was: no lock, link, or copy is put there.
+  [ "$(ls -A "$CODEX_HOME" | tr '\n' ' ')" = "AGENTS.md auth.json config.toml rules " ]
+}
+
+# codex_config <toml>: the user's config.toml (no MCP server in it, which the fake codex does not run).
+codex_config() {
+  mkdir -p "$HOME/.codex"
+  printf '%s\n' "$1" > "$HOME/.codex/config.toml"
+}
+
+@test "r12: a config.toml that selects another model provider keeps codex from running (exit 3)" {
+  codex_config 'model_provider = "azure"'
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *model_provider* ]] || { echo "$output"; false; }
+  [ ! -e "$FAKE_ARGS" ]
+}
+
+@test "r12: a provider chosen through the selected profile keeps codex from running" {
+  codex_config "$(printf 'profile = "work"\n[profiles.work]\nmodel_provider = "corp"\n')"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *model_provider* ]] || { echo "$output"; false; }
+  [ ! -e "$FAKE_ARGS" ]
+}
+
+@test "r12: openai_base_url, chatgpt_base_url, or forced_chatgpt_workspace_id keeps codex from running" {
+  local k
+  for k in openai_base_url chatgpt_base_url forced_chatgpt_workspace_id; do
+    codex_config "$k = \"x\""
+    rm -f "$FAKE_ARGS"
+    run judge
+    [ "$status" -eq 3 ] || { echo "$k: $output"; false; }
+    [[ "$output" == *"$k"* ]] || { echo "$k: $output"; false; }
+    [ ! -e "$FAKE_ARGS" ]
+  done
+}
+
+@test "r12: a provider only defined ([model_providers.x], not selected), or another profile's, lets codex run" {
+  codex_config "$(printf 'model = "m"\n[model_providers.x]\nbase_url = "https://x.invalid"\n[profiles.other]\nmodel_provider = "x"\n')"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "r12: a project .codex/config.toml above the working directory that selects another provider keeps codex from running" {
+  mkdir -p "$BATS_TEST_TMPDIR/work/.codex" "$BATS_TEST_TMPDIR/work/sub"
+  printf 'model_provider = "corp"\n' > "$BATS_TEST_TMPDIR/work/.codex/config.toml"
+  cd "$BATS_TEST_TMPDIR/work/sub"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *".codex/config.toml"* ]] || { echo "$output"; false; }
+  [ ! -e "$FAKE_ARGS" ]
+}
+
+# fake_pythons <name>...: a directory, put first on PATH, where each <name> is a python without
+# tomllib (as macOS's python3 3.9).
+fake_pythons() {
+  mkdir -p "$BATS_TEST_TMPDIR/oldpy"
+  local n
+  for n in "$@"; do
+    printf '#!/bin/sh\necho "ModuleNotFoundError: No module named tomllib" >&2\nexit 1\n' > "$BATS_TEST_TMPDIR/oldpy/$n"
+    chmod +x "$BATS_TEST_TMPDIR/oldpy/$n"
+  done
+  printf '%s' "$BATS_TEST_TMPDIR/oldpy"
+}
+
+@test "r12: a python3 without tomllib is passed over for a python3.1x that has it" {
+  local v found=""
+  for v in 3.14 3.13 3.12 3.11; do command -v "python$v" > /dev/null 2>&1 && found=1; done
+  [ -n "$found" ] || skip "no python3.11 to python3.14 on PATH"
+  codex_config 'model = "m"'
+  PATH="$(fake_pythons python3):$PATH" run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "r12: with no python that has tomllib, a config.toml keeps codex from running and says why" {
+  codex_config 'model = "m"'
+  PATH="$(fake_pythons python3 python3.11 python3.12 python3.13 python3.14):$PATH" run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *tomllib* ]] || { echo "$output"; false; }
+  [ ! -e "$FAKE_ARGS" ]
+}
+
+@test "r12: with no config.toml at all, codex runs without any python" {
+  PATH="$(fake_pythons python3 python3.11 python3.12 python3.13 python3.14):$PATH" run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "r12: a config.toml that cannot be read as TOML keeps codex from running" {
+  codex_config 'model_provider = '
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [ ! -e "$FAKE_ARGS" ]
 }
 
 @test "#2: codex exec runs ephemeral, without the user's config or rules, and with web search off" {
@@ -734,20 +826,12 @@ user_codex_home() {
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
-@test "#2 r1: a token codex refreshed during the run is written back to the user's auth.json" {
-  run env FAKE_REFRESH='{"token":"refreshed"}' "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" \
-    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$HOME/.codex/auth.json")" = '{"token":"refreshed"}' ]
-  [ ! -L "$HOME/.codex/auth.json" ]
-}
-
 @test "#2 r1: a relative CODEX_HOME is taken from the current directory" {
   user_codex_home
   cd "$BATS_TEST_TMPDIR"
   CODEX_HOME=user-codex run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$FAKE_SEEN.home.exec")" = "auth.json" ]
+  [ "$(awk '$1 == "exec" { print $2 }' "$FAKE_SEEN.homes")" = "$BATS_TEST_TMPDIR/user-codex" ]
 }
 
 @test "#2 r1: with neither CODEX_HOME nor HOME set, the judge stops with exit 3, not an unbound variable" {
@@ -777,64 +861,13 @@ user_codex_home() {
   # Nothing beside it holds the login either (review r1: no copy of auth.json in the private directory).
   run grep -qi auth "$FAKE_SEEN.home_up.exec"
   [ "$status" -ne 0 ] || { cat "$FAKE_SEEN.home_up.exec"; false; }
-  [ "$(cat "$FAKE_SEEN.home.exec")" = auth.json ]
   [ ! -e "$jh" ]
-  [ ! -e "$h" ]
-}
-
-@test "#46: a login the user refreshed meanwhile is kept even when its cksum is the same (the login is compared by sha256)" {
-  mkdir -p "$BATS_TEST_TMPDIR/samesum"
-  printf '#!/bin/sh\ncat > /dev/null\necho "1 1"\n' > "$BATS_TEST_TMPDIR/samesum/cksum" && chmod +x "$BATS_TEST_TMPDIR/samesum/cksum"
-  run env PATH="$BATS_TEST_TMPDIR/samesum:$PATH" FAKE_REFRESH='{"token":"refreshed"}' FAKE_USER_AUTH="$HOME/.codex/auth.json" \
-    "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$HOME/.codex/auth.json")" = '{"token":"newer"}' ]
-}
-
-@test "#46: the refreshed login is written back through a temporary file mktemp makes beside the user's auth.json" {
-  local real; real="$(command -v mktemp)"
-  mkdir -p "$BATS_TEST_TMPDIR/logmk"
-  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$BATS_TEST_TMPDIR/mktemp.log" "$real" > "$BATS_TEST_TMPDIR/logmk/mktemp"
-  chmod +x "$BATS_TEST_TMPDIR/logmk/mktemp"
-  run env PATH="$BATS_TEST_TMPDIR/logmk:$PATH" FAKE_REFRESH='{"token":"refreshed"}' \
-    "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$HOME/.codex/auth.json")" = '{"token":"refreshed"}' ]
-  grep -qF "$HOME/.codex/auth.json." "$BATS_TEST_TMPDIR/mktemp.log" || { cat "$BATS_TEST_TMPDIR/mktemp.log"; false; }
-  [ "$(ls -A "$HOME/.codex")" = auth.json ]
 }
 
 @test "#2 r2: the judge's shell gets only the core environment (CODEX_HOME and other variables left out)" {
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -qx 'shell_environment_policy.inherit="core"' "$FAKE_ARGS"
-}
-
-@test "#2 r2: a refreshed login is not written back over a login the user refreshed meanwhile" {
-  run env FAKE_REFRESH='{"token":"refreshed"}' FAKE_USER_AUTH="$HOME/.codex/auth.json" "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" \
-    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$HOME/.codex/auth.json")" = '{"token":"newer"}' ]
-  [[ "$output" == *"codex login"* ]]
-}
-
-@test "#2 r2: a refreshed login that is not JSON is never written back" {
-  run env FAKE_REFRESH='garbage' "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" \
-    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$HOME/.codex/auth.json")" = '{"token":"t"}' ]
-}
-
-@test "#2 r2: a user's auth.json that is a link is written back through the link, which stays" {
-  mkdir -p "$BATS_TEST_TMPDIR/dots"
-  mv "$HOME/.codex/auth.json" "$BATS_TEST_TMPDIR/dots/auth.json"
-  ln -s ../../dots/auth.json "$HOME/.codex/auth.json"
-  run env FAKE_REFRESH='{"token":"refreshed"}' "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" \
-    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -L "$HOME/.codex/auth.json" ]
-  [ "$(cat "$BATS_TEST_TMPDIR/dots/auth.json")" = '{"token":"refreshed"}' ]
-  [ -z "$(ls -A "$BATS_TEST_TMPDIR/dots" | grep -v '^auth.json$')" ]
 }
 
 @test "review r1: a codex behind a version manager's shim, which needs HOME, stops with exit 3 before exec and says what to do" {
@@ -947,7 +980,6 @@ TEST_CORP_PROXY" run judge
   local h jh; h="$(awk '$1 == "exec" { print $2 }' "$FAKE_SEEN.homes")"; jh="$(cat "$FAKE_SEEN.home_env.exec")"
   [ "$h" != /nonexistent ]
   [ "$jh" != /nonexistent ]
-  [ "${jh%/*}" = "${h%/*}" ]
   grep -q '^PATH=' "$FAKE_SEEN.env.exec"
 }
 

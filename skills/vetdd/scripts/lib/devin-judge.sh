@@ -43,6 +43,20 @@ vetdd_abs_exe() {
   printf '%s\n' "$p"
 }
 
+# vetdd_devin_sandbox_profile <devin> <file>: write a sandbox-exec profile to <file> (a new file)
+# that allows everything but starting a program, except <devin> itself and its real path, each a JSON
+# string (quotes and backslashes escaped). devin 3000.16.16 under it starts no MCP server and no bash,
+# and answers with its read tools as usual (measured).
+vetdd_devin_sandbox_profile() {
+  perl -MJSON::PP -MCwd=abs_path -MFcntl=O_WRONLY,O_CREAT,O_EXCL -e '
+    my ($bin, $out) = @ARGV; my $j = JSON::PP->new->allow_nonref->canonical;
+    my @names = ($bin); my $r = abs_path($bin); push @names, $r if defined $r && $r ne $bin;
+    my $lit = join " ", map { "(literal " . $j->encode($_) . ")" } @names;
+    sysopen(my $f, $out, O_WRONLY | O_CREAT | O_EXCL, 0600) or exit 1;
+    print {$f} "(version 1)\n(allow default)\n(deny process-exec)\n(allow process-exec $lit)\n" or exit 1;
+    close $f or exit 1;' "$1" "$2"
+}
+
 # vetdd_abs_dir <path>: <path> made absolute from here (mktemp under a relative TMPDIR returns one).
 vetdd_abs_dir() {
   case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$PWD" "$1" ;; esac
@@ -192,7 +206,7 @@ d_cred_keys() {
 # aside, then renamed): write it back to the user's credentials, or they keep the spent token. Only
 # when the user's file is as it was at the start, only a file that reads as a login (every key of the
 # user's, and a value to check), and atomically (a private file beside the link's target, renamed
-# over it), as judge.sh's keep_login does for codex.
+# over it).
 vetdd_devin_keep_login() {
   local l="${d_root:-}/data/devin/credentials.toml" t="${d_cred:-}" n=0 x tmpd=""
   # Only while this run's private tree is there ($dpriv set): once it is removed, the same path may
@@ -241,7 +255,10 @@ d_run_limited() {
   d_limit="$1"; d_o="$2"; d_e="$3"; shift 3
   rm -f "$d_root/timed-out"
   d_t0=$SECONDS
-  ( cd "${d_cwd:-$d_ws}" && clear_devin_env && exec "$d_perl" -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127' "$d_path" "$@" ) \
+  # Under sandbox-exec with devin's profile: devin may start no program but itself (hooks, MCP servers,
+  # and plugins all run as other programs).
+  ( cd "${d_cwd:-$d_ws}" && clear_devin_env && exec "$d_perl" -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127' \
+      "$d_sbx" -f "$d_root/devin.sb" "$d_path" "$@" ) \
     < /dev/null > "$d_o" 2>> "$d_e" 3>&- &
   d_pid=$!; d_pgid=$d_pid
   # On TERM the watchdog stops every job of its own (its sleep, even one whose pid is not stored yet
@@ -298,18 +315,15 @@ vetdd_cred_match() {
 
 # vetdd_login_values: the values of the logins a judge could read and quote, one per line: devin's
 # credentials (as read at the start of a Devin run, and as they are now) and codex's auth.json (as
-# read at the start, as it is now, and as codex refreshed it in its private CODEX_HOME). judge.sh
+# read at the start, and as it is now: codex refreshes it in place). judge.sh
 # checks every judge's reply against them, and d_log_checked what goes to the log.
 vetdd_login_values() {
   local c="${user_home:-${HOME:-/nonexistent}/.codex}/auth.json"
-  [ -n "${user_home:-}" ] || [ -z "${CODEX_HOME:-}" ] || [ "${CODEX_HOME:-}" = "${jhome:-}" ] || c="$CODEX_HOME/auth.json"
+  [ -n "${user_home:-}" ] || [ -z "${CODEX_HOME:-}" ] || c="$CODEX_HOME/auth.json"
   [ -z "${d_cred_init:-}" ] || printf '%s\n' "$d_cred_init"
   d_cred_values "${d_cred:-${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}/devin/credentials.toml}"
   [ -z "${c_cred_init:-}" ] || printf '%s\n' "$c_cred_init"
   vetdd_codex_values "$c"
-  # A token codex refreshed during the run replaces the link in its private CODEX_HOME; it reaches the
-  # user's file only at exit.
-  [ -z "${jhome:-}" ] || vetdd_codex_values "$jhome/auth.json"
   return 0
 }
 
@@ -346,7 +360,8 @@ vetdd_encoded_runs() (
   perl -ne 'while (/([A-Za-z0-9+]{40,}={0,2})/g) { my $x = $1; my $u = () = $x =~ /[A-Z]/g;
     print "$x\n" if $x =~ /[a-z]/ && $x =~ /[0-9]/ && $u >= 0.25 * length($x) }' "$f" \
     | while IFS= read -r r; do
-        [ $# -gt 0 ] && grep -rqF -- "$r" "$@" 2>/dev/null && continue
+        # The run goes to grep on stdin (-f /dev/stdin), never as an argument other users could read.
+        [ $# -gt 0 ] && printf '%s\n' "$r" | grep -rqF -f /dev/stdin -- "$@" 2>/dev/null && continue
         printf 'encoded-run: %s characters\n' "${#r}"
       done
 )
@@ -364,7 +379,9 @@ d_log_checked() {
   local rc=0
   [ -s "$2" ] || return 0
   # Output past the cap is not read at all (the checks below read the whole file).
+  d_held_why="it holds text shaped like a secret, or the check could not run"
   if [ "$(wc -c < "$2" | tr -d ' ')" -gt "$d_out_cap" ]; then
+    d_held_why="it is over $d_out_cap bytes, so it was not read"
     printf '=== %s: held back (over %s bytes, not read) ===\n' "$1" "$d_out_cap" >> "$log"
     return 1
   fi
@@ -419,7 +436,8 @@ d_fs_names() {
 # that tree. git runs on the copy's parent, which holds only the copy; a git that cannot tell refuses.
 # The reasons name no absolute path: they reach <out>.meta.json.
 d_refuse_workspace() {
-  local dir n e
+  local dir n e uid
+  uid="$(id -u)" || { printf "the user id cannot be read (id -u), so the directories above devin's copy cannot be checked"; return 0; }
   vetdd_outside_git_worktree "$(dirname "$d_ws")" \
     || { printf "devin's copy is inside a git work tree, or git cannot tell"; return 0; }
   # A .git in some letter case (.GIT passes the blind check, which matches .git exactly) is a
@@ -428,8 +446,9 @@ d_refuse_workspace() {
   while :; do
     # A directory others can write (group or others, sticky or not, as /tmp) lets them put a
     # setting there between a check and devin reading it: devin does not start below one.
-    if [ -n "$(find "$dir" -maxdepth 0 \( -perm -g+w -o -perm -o+w \) -print 2>/dev/null)" ]; then
-      printf "a directory above devin's copy can be written by other users (group or others), who could put a setting devin reads there, so devin does not start there; set TMPDIR to a directory only you can write"
+    # One owned by another user (not root) is theirs to write whatever its mode bits say.
+    if [ -n "$(find "$dir" -maxdepth 0 \( -perm -g+w -o -perm -o+w -o \( ! -user "$uid" ! -user 0 \) \) -print 2>/dev/null)" ]; then
+      printf "a directory above devin's copy can be written by other users (group or others) or is owned by another user (not root), who could put a setting devin reads there, so devin does not start there; set TMPDIR to a directory only you can write"
       return 0
     fi
     # One listing per directory (a TMPDIR may hold a thousand entries); ls -A lists dangling links too.
@@ -479,6 +498,9 @@ vetdd_devin_judge() {
   d_path="$(vetdd_abs_exe "$d_bin")" \
     || { fallback_reason="devin CLI not found as an executable file ($(printf '%s' "${d_bin##*/}" | vetdd_printable)); install it and run \`devin auth login\`, or set VETDD_DEVIN_BIN"; return 1; }
   d_perl="$(vetdd_abs_exe perl)" || { fallback_reason="perl not found (judge.sh starts devin in a process group of its own with it)"; return 1; }
+  # VETDD_SANDBOX_EXEC overrides it (tests use a fake: Linux has no sandbox-exec).
+  d_sbx="$(vetdd_abs_exe "${VETDD_SANDBOX_EXEC:-sandbox-exec}")" \
+    || { fallback_reason="sandbox-exec not found (macOS has it), so devin could start programs other than itself (hooks, MCP servers, plugins); devin is not used"; return 1; }
   [ -n "${HOME:-}" ] || { fallback_reason="HOME is not set, so devin's config and login cannot be found"; return 1; }
   d_cred="$(vetdd_abs_dir "${XDG_DATA_HOME:-$HOME/.local/share}/devin/credentials.toml")"
   [ -f "$d_cred" ] \
@@ -495,6 +517,7 @@ vetdd_devin_judge() {
     "$d_root/data/devin" "$d_root/tmp" \
     && ln -s "$d_cred" "$d_root/data/devin/credentials.toml" \
     || die "cannot create the directories of $d_root" 1
+  vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" || die "cannot write devin's sandbox profile in $d_root" 1
   # The credential values, for a match against what devin prints (kept in memory, never written).
   # With none to match, nothing devin prints can be checked for them: fail closed.
   d_cred_init="${d_cred_init:-}
@@ -514,6 +537,18 @@ $(d_cred_values "$d_cred")"
     "$(printf '%s' "$d_others" | tr '\n' ' ')" >&2
   d_why="$(d_copy_settings)"
   [ -z "$d_why" ] || die "$d_why; a candidate's files must not hold it (it would choose the judge), so the run is stopped" 3
+  # devin 3000.16 discovers repository plugins in its workspace (.devin-plugin/plugin.json,
+  # .claude-plugin/plugin.json, plugin.json, .github/plugin/plugin.json) and loads their hooks and MCP
+  # servers, which the tool permissions do not stop: a copy holding one is not given to devin.
+  # Marketplaces and other agents' plugin files too (.claude-plugin/marketplace.json,
+  # .agents/plugins/api_marketplace.json, .cursor-plugin/plugin.json, gemini-extension.json, ...).
+  if [ -n "$(find "$d_ws" \( -iname plugin.json -o -iname marketplace.json -o -iname api_marketplace.json \
+      -o -iname gemini-extension.json -o -iname .gemini-extension-install.json \
+      -o \( -type d \( -iname .devin-plugin -o -iname .claude-plugin -o -iname .cursor-plugin -o -iname .codex-plugin \) \) \) \
+      -print 2>/dev/null | head -n 1)" ]; then
+    fallback_reason="devin's copy holds a repository plugin (plugin.json, marketplace.json, api_marketplace.json, gemini-extension.json, .gemini-extension-install.json, or a .devin-plugin, .claude-plugin, .cursor-plugin, or .codex-plugin folder, in some letter case) whose hooks and MCP servers devin would load, so devin is not used"
+    return 1
+  fi
   d_why="$(d_refuse_workspace)"
   [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }
   { cat "$work/prompt.txt" && printf '\n' && render_block 2; } > "$d_root/prompt.txt" \

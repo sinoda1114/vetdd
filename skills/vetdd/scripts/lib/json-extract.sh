@@ -10,7 +10,9 @@
 # whose unpaired quote would shift the string tracking) is not consumed: the scan goes on one byte
 # later, inside it. The last candidate wins and is printed verbatim; with VETDD_JSON_KEYS (names
 # separated by spaces) set, the last candidate holding all those keys wins over a later one that does
-# not (a quoted "{}" after the verdict). Input past 1 MiB yields no
+# not (a quoted "{}" after the verdict); the keys only rank, so the last object is still the answer when
+# none has them all. An object inside a "{" span that does not parse (a verdict with a stray comma) is
+# part of that broken object and no candidate, unless it has all the keys. Input past 1 MiB yields no
 # object (return 1: the judge falls back): a cut would lose where an array opened, and its elements
 # would read as top-level objects. The work is bounded, so a hostile output (closed but
 # invalid nested brackets make every start scan to the end) cannot make it run for long: past 20
@@ -24,6 +26,9 @@ vetdd_last_json_object() {
     exit 1 if length($s) > $max;
     my ($n, $i, $best, $open, $walked, $decoded) = (length $s, 0, undef, 0, 0, 0);
     my $json = JSON::PP->new; my @keys = split " ", ($ENV{VETDD_JSON_KEYS} // ""); my $keyed;
+    # $broken: where the last "{" span that did not parse ends. An object inside it (conditions_check
+    # in a verdict with a stray comma) is part of that broken object, not a reply of its own.
+    my $broken = -1;
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }
@@ -44,13 +49,14 @@ vetdd_last_json_object() {
       $decoded += length $span; exit 1 if $decoded > 8 * (1 << 20);
       my $v = eval { $json->decode($span) };
       if (defined $v) {
-        if (ref $v eq "HASH") { $best = $span; $keyed = $span if !grep { !exists $v->{$_} } @keys }
+        if (ref $v eq "HASH") { $best = $span if $i > $broken; $keyed = $span if !grep { !exists $v->{$_} } @keys }
         $i = $j + 1; next }
+      $broken = $j if $c eq "{" && $j > $broken;
       $i++;
     }
-    # With keys given, only an object that has them all is the answer: in a broken verdict, a
-    # nested object (conditions_check) still parses, and it is no verdict.
-    if (@keys) { defined $keyed or exit 1; $best = $keyed }
+    # The keys only rank the candidates: an object missing one (a verdict without labels) is still
+    # the answer when none has them all, for the schema check to refuse.
+    $best = $keyed if @keys && defined $keyed;
     defined $best or exit 1;
     print $best, "\n";' < "$1"
 }
