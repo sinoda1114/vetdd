@@ -7,8 +7,6 @@
 load test_helper
 
 setup() {
-  # The smoke judges with the Devin judge, which needs a private temporary directory (tests/run-bats.sh).
-  [ -z "${VETDD_NO_PRIVATE_TMP:-}" ] || skip "$VETDD_NO_PRIVATE_TMP"
   isolate_git
   unset CODEX_HOME XDG_DATA_HOME XDG_CONFIG_HOME
   export CLAUDE_CONFIG_DIR="$HOME/.claude"
@@ -90,10 +88,14 @@ FAKE
   [[ "$output" == *"$V/judge.sh"* ]]
 
   # Only judge.sh gets the fakes: evidence.sh records the names of VETDD_* variables it runs under.
+  # The Devin judge needs a private temporary directory (tests/run-bats.sh); without one the smoke is
+  # judged by codex, named with --model.
+  local want="devin swe-2-1-high" pick=()
+  [ -z "${VETDD_NO_PRIVATE_TMP:-}" ] || { want="codex gpt-6.2-sol"; pick=(--model gpt-6.2-sol); }
   VETDD_DEVIN_BIN="$BATS_TEST_TMPDIR/fake/devin" VETDD_CODEX_BIN="$BATS_TEST_TMPDIR/fake/codex" run "$V/judge.sh" --rubric "$CLAUDE_CONFIG_DIR/skills/vetdd/references/final-judge-rubric.md" \
     --candidates "$BATS_TEST_TMPDIR/judge/candidates" --out "$BATS_TEST_TMPDIR/judge/judge.json" \
-    --eval-id smoke --run-id r1 --rubric-version 6
+    --eval-id smoke --run-id r1 --rubric-version 6 "${pick[@]}"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(jq -r '.verdicts[0].verdict' "$BATS_TEST_TMPDIR/judge/judge.json")" = pass ]
-  [ "$(jq -r '.judge_engine + " " + .model' "$BATS_TEST_TMPDIR/judge/judge.json.meta.json")" = "devin swe-2-1-high" ]  || { cat "$BATS_TEST_TMPDIR/judge/judge.json.meta.json"; echo "$output"; false; }
+  [ "$(jq -r '.judge_engine + " " + .model' "$BATS_TEST_TMPDIR/judge/judge.json.meta.json")" = "$want" ]  || { cat "$BATS_TEST_TMPDIR/judge/judge.json.meta.json"; echo "$output"; false; }
 }

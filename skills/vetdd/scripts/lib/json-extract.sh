@@ -39,8 +39,8 @@ vetdd_last_json_object() {
     my $badlate = 0;
     # $inarr: where a JSON-like array that never closes starts (past the end: none); $arrend: where
     # the last JSON-like array that closes but does not parse ends. An object inside either is one of
-    # its elements, never a reply of its own. JSON-like: "[" then one whole JSON value followed by ","
-    # or "]" (an element of an array). Prose is not: "[reading files", "[3 files]", or a quote that
+    # its elements, never a reply of its own. JSON-like: "[" then one whole JSON value followed by ",",
+    # "]", or the end of the text (an element, or one cut off right after it). Prose is not: "[reading files", "[3 files]", or a quote that
     # never closes where it should ("Scores ["c1 is 2]" runs on into the next line).
     my $inarr = $n + 1; my $arrend = -1;
     my $jsonlike = sub {
@@ -49,7 +49,9 @@ vetdd_last_json_object() {
       my $win = substr($s, $p + 1, 1 << 18);
       $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);
       my ($v, $used) = eval { JSON::PP->new->allow_nonref->decode_prefix($win) };
-      defined $used && substr($win, $used) =~ /^\s*[,\]]/ };
+      return 0 unless defined $used;
+      my $after = substr($win, $used);
+      $after =~ /^\s*[,\]]/ || ($p + 1 + length($win) >= $n && $after =~ /^\s*\z/) };
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }

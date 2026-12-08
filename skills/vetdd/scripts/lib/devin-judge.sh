@@ -52,7 +52,7 @@ vetdd_abs_exe() {
 # tools as usual; measured). Writing is denied except in <root> (devin's home, config, data, tmp,
 # prompt, and export) and a few devices. Reading is denied under <home>, the password database's home,
 # /Users, /Volumes, /private/tmp, <user temp dir>, and <tmpdir> (the TMPDIR this run made its trees in:
-# other runs, worktrees, and the codex fallback's input live there), then allowed back for <root>, <copy>, and <prompt>; the last matching rule wins.
+# other runs, worktrees, and the codex fallback's input live there), then allowed back for <root>, <copy>, <devin>'s own file (as given and real: a single-file devin under a denied temporary folder still starts), and <prompt>; the last matching rule wins.
 # Each path is named as given and as its real path. What stays readable is the system's folders and
 # anything outside those (a repository outside HOME, for one).
 # Returns 2, writing nothing, when a path holds a character outside printable ASCII, a quote, or a
@@ -80,7 +80,7 @@ vetdd_devin_sandbox_profile() {
       . "(deny file-write*)\n"
       . "(allow file-write* " . $sub->(@w) . " (literal \"/dev/null\") (literal \"/dev/tty\") (subpath \"/dev/fd\") (literal \"/dev/dtracehelper\"))\n"
       . join("", map { "(deny file-read* (subpath \"$_\"))\n" } @deny)
-      . "(allow file-read* " . $sub->(@w) . " " . $sub->(@c) . " " . join(" ", map { "(literal \"$_\")" } @l) . ")\n";
+      . "(allow file-read* " . $sub->(@w) . " " . $sub->(@c) . " " . join(" ", map { "(literal \"$_\")" } @names, @l) . ")\n";
     sysopen(my $f, $out, O_WRONLY | O_CREAT | O_EXCL, 0600) or exit 1;
     print {$f} $text or exit 1;
     close $f or exit 1;' "$@"
@@ -475,20 +475,36 @@ d_fs_names() {
   done
 }
 
-# d_cred_servers <credentials file>: return 0 when every value under a key ending in _url or _host
-# names a host in Cognition's domains (codeium.com, devin.ai, windsurf.com, cognition.ai, or a name
-# under one), with https:// or no scheme; else print the first such key's name (never its value) and
-# return 1. A file that cannot be read is not ok.
+# d_cred_servers <credentials file>: return 0 when every server the file names is https in
+# Cognition's domains (codeium.com, devin.ai, windsurf.com, cognition.ai, or a name under one); else
+# print what was found ("a URL", "a host name", or a key's name; never a value) and return 1. Whatever
+# the TOML form (a quoted key, a table, a multi-line string, \u escapes, a key of any name), the
+# whole text is searched, escapes decoded: every "scheme://host" must be https and allowed, every
+# string that is a host name alone must be allowed, and a key ending in _url or _host must hold one
+# of those (or nothing). A file that cannot be read is not ok.
 d_cred_servers() {
   perl -e '
     open(my $f, "<", shift) or do { print "the file"; exit 1 };
-    while (<$f>) {
-      while (/\b([A-Za-z0-9_]+_(?:url|host))\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27)/gi) {
-        my ($k, $v) = ($1, defined $2 ? $2 : $3);
-        my $ok = $v =~ m{^(?:https://)?([A-Za-z0-9.-]+)(?::[0-9]+)?(?:[/?#].*)?$}i
-          && lc($1) =~ /(?:^|\.)(?:codeium\.com|devin\.ai|windsurf\.com|cognition\.ai)$/;
-        unless ($ok) { print $k; exit 1 }
-      }
+    local $/; my $t = <$f>; $t = "" unless defined $t;
+    $t =~ s/\\u([0-9a-fA-F]{4})/chr hex $1/ge; $t =~ s/\\U([0-9a-fA-F]{8})/chr hex $1/ge;
+    $t =~ s/\\\r?\n\s*//g;
+    my $okhost = sub { my $h = lc shift; $h =~ s/:[0-9]+$//; $h =~ s/\.$//;
+      $h =~ /^(?:[a-z0-9-]+\.)*(?:codeium\.com|devin\.ai|windsurf\.com|cognition\.ai)$/ };
+    while ($t =~ m{([A-Za-z][A-Za-z0-9+.-]*)://([^\s"\x27\\/?#]*)}g) {
+      my ($sch, $h) = ($1, $2); $h =~ s/^[^@]*@//;
+      unless (lc($sch) eq "https" && $okhost->($h)) { print "a URL"; exit 1 }
+    }
+    my $domain = qr/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\.?(?::[0-9]+)?$/;
+    while ($t =~ m{"""(.*?)"""|\x27\x27\x27(.*?)\x27\x27\x27|"((?:\\.|[^"\\\n])*)"|\x27([^\x27\n]*)\x27}gs) {
+      my $v = defined $1 ? $1 : defined $2 ? $2 : defined $3 ? $3 : $4; $v =~ s/^\s+|\s+$//g;
+      if ($v =~ $domain && !$okhost->($v)) { print "a host name"; exit 1 }
+    }
+    while ($t =~ /^\s*"?([A-Za-z0-9_-]*(?:url|host))"?\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27)/gim) {
+      my ($k, $v) = ($1, defined $2 ? $2 : $3); $v =~ s/^\s+|\s+$//g;
+      next if $v eq "";
+      next if $v =~ m{^https://([^/?#]+)}i && $okhost->($1);
+      next if $v =~ $domain && $okhost->($v);
+      print $k; exit 1;
     }
     exit 0' "$1"
 }

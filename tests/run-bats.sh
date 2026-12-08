@@ -2,9 +2,10 @@
 # npm test: run the suite with TMPDIR in a fresh directory that only the user can write, up to the
 # root. judge.sh does not start devin below a directory others can write (a shared /tmp, as on a
 # Linux runner with no TMPDIR), so the tests that expect the Devin judge need one. The base is the
-# first that passes the check: the caller's TMPDIR, the user's own temporary directory on macOS,
-# XDG_RUNTIME_DIR, else ~/.cache/vetdd-test. With none, the suite still runs in the caller's TMPDIR
-# (or /tmp), and VETDD_NO_PRIVATE_TMP (the reason) tells the tests that need the Devin judge to skip.
+# first that passes the check: the caller's TMPDIR, the user's own temporary directory on macOS, or
+# XDG_RUNTIME_DIR; never one under the user's real home (judge.sh refuses a devin there, and the
+# fake devin lives under TMPDIR). With none, the suite still runs in the caller's TMPDIR (or /tmp),
+# and VETDD_NO_PRIVATE_TMP (the reason) tells the tests that need the Devin judge to skip.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/helpers/private-tmp.bash"
@@ -19,9 +20,8 @@ pwhome="$(perl -e 'print((getpwuid($<))[7] // "")')"
 [ -z "$pwhome" ] || pwhome="$(cd "$pwhome" 2>/dev/null && pwd -P)" || pwhome=""
 [ "$pwhome" != / ] || pwhome=""
 base=""; why=""
-for c in "${TMPDIR:-}" "$darwin" "${XDG_RUNTIME_DIR:-}" cache; do
+for c in "${TMPDIR:-}" "$darwin" "${XDG_RUNTIME_DIR:-}"; do
   [ -n "$c" ] || continue
-  if [ "$c" = cache ]; then c="${HOME:?}/.cache/vetdd-test"; mkdir -p "$c" && chmod 700 "$c" || continue; fi
   [ -d "$c" ] || continue
   c="$(cd "$c" && pwd -P)" || continue
   case "$c/" in "${pwhome:-/nonexistent}"/*) why="$why${why:+; }$c is under your home directory"; continue ;; esac
@@ -40,7 +40,7 @@ if [ -n "${VETDD_RUN_BATS_DRY:-}" ]; then
   exit 0
 fi
 t="$(mktemp -d "$base/vetdd-bats.XXXXXX")" || exit 1
+# Removed on any exit (an interrupted run too); some tests leave read-only copies in it.
+trap 'chmod -R u+w "$t" 2>/dev/null; rm -rf "$t"' EXIT
+trap 'exit 130' INT TERM HUP
 TMPDIR="$t" "$here/../node_modules/.bin/bats" "$here" "$@"
-rc=$?
-rm -rf "$t"
-exit "$rc"

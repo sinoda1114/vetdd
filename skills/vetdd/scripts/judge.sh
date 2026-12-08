@@ -721,6 +721,7 @@ fi
 # hold_reply <file>: write the reply to <file> (owner only) with every string value that holds a
 # secret shape or an encoded run replaced by "[held: N characters]"; when the result still holds one
 # (a key, a number), only why and how long: the reply is never kept whole.
+hold_max=500
 hold_reply() {
   local paths p hit idx='[]' i=0 h="$work/held.json" bytes
   bytes="$(wc -c < "$work/reply.json" | tr -d ' ')"
@@ -732,6 +733,15 @@ hold_reply() {
     return 0
   fi
   paths="$(jq -c '[paths(strings)] | .[]' "$work/reply.json")" || die "cannot read the reply to hold it" 1
+  # Each string is checked on its own (a jq and the checks each): past $hold_max strings, only the
+  # reply's size is kept, so a reply cannot make this step run for long.
+  if [ "$(printf '%s\n' "$paths" | grep -c .)" -gt "$hold_max" ]; then
+    jq -n --argjson b "$bytes" --argjson m "$hold_max" \
+      '{held: "the reply holds more than \($m) strings and text shaped like a secret; only its size is kept", bytes: $b}' > "$h" \
+      || die "cannot keep the reply at $1" 1
+    ( umask 077 && rm -f "$1" && cp "$h" "$1" ) || die "cannot keep the reply at $1" 1
+    return 0
+  fi
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     jq -j --argjson p "$p" 'getpath($p)' "$work/reply.json" > "$work/held.value" || die "cannot read the reply to hold it" 1

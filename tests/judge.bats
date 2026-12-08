@@ -1190,3 +1190,13 @@ hold_codex_lock() {
   [ "$(cat "$HOME/.codex/auth.json")" = '{"token":"t"}' ]
   [[ "$output" == *WARN*auth.json.lock* ]] || { echo "$output"; false; }
 }
+
+@test "r19: a held reply with more strings than the hold checks keeps only its size" {
+  write_reply_with_token
+  jq '.disagreements += [range(600) | "note \(.)"]' "$REPLY" > "$REPLY.tmp" && mv "$REPLY.tmp" "$REPLY"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ "$(jq -r '.held' "${LOG%.log}.reply.json")" != null ] || { cat "${LOG%.log}.reply.json"; false; }
+  [[ "$(jq -r '.held' "${LOG%.log}.reply.json")" == *"strings"* ]] || { cat "${LOG%.log}.reply.json"; false; }
+  jq -e 'has("bytes") and (has("labels") | not)' "${LOG%.log}.reply.json" > /dev/null
+}

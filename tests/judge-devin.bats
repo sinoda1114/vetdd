@@ -1692,8 +1692,9 @@ folds_long_s() {
   utmp="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || utmp=""
   deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} "$TMPDIR" | sed 's/.*/(deny file-read* (subpath "&"))/')"
   local want
-  want="$(printf '(version 1)\n(allow default)\n(deny process-exec)\n(allow process-exec %s)\n(deny file-write*)\n(allow file-write* %s (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd") (literal "/dev/dtracehelper"))\n%s\n(allow file-read* %s %s %s)' \
-    "$lits" "$both_root" "$deny" "$both_root" "$both_ws" "$(both "$pf" | sed 's/.*/(literal "&")/' | paste -sd ' ' -)")"
+  want="$(printf '(version 1)\n(allow default)\n(deny process-exec)\n(allow process-exec %s)\n(deny file-write*)\n(allow file-write* %s (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd") (literal "/dev/dtracehelper"))\n%s\n(allow file-read* %s %s %s %s)' \
+    "$lits" "$both_root" "$deny" "$both_root" "$both_ws" "$(printf '%s\n' "$D/devin" "$real" | awk '!s[$0]++' | sed 's/.*/(literal "&")/' | paste -sd ' ' -)" \
+    "$(both "$pf" | sed 's/.*/(literal "&")/' | paste -sd ' ' -)")"
   [ "$(cat "$SBX/seen.sb")" = "$want" ] || { diff <(printf '%s\n' "$want") "$SBX/seen.sb"; false; }
   # auth status, plugins list, --version, and the judge: each wrapped, devin right after the profile.
   [ "$(grep -c '^-f$' "$SBX/seen.argv")" -eq 4 ] || { cat "$SBX/seen.argv"; false; }
@@ -1885,12 +1886,13 @@ folds_long_s() {
 }
 
 @test "r16: under VETDD_NO_PRIVATE_TMP the Devin tests skip instead of failing" {
-  VETDD_NO_PRIVATE_TMP="no private dir" run "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" -f 'the default judge is swe-2-1-high' "$BATS_TEST_DIRNAME/judge-devin.bats"
+  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" VETDD_NO_PRIVATE_TMP="no private dir" "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" -f 'the default judge is swe-2-1-high' "$BATS_TEST_DIRNAME/judge-devin.bats"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"# skip"* ]] || { echo "$output"; false; }
-  VETDD_NO_PRIVATE_TMP="no private dir" run "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" "$BATS_TEST_DIRNAME/smoke-install.bats"
+  # The install smoke still runs, judged by codex.
+  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" VETDD_NO_PRIVATE_TMP="no private dir" "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" "$BATS_TEST_DIRNAME/smoke-install.bats"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"# skip"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"# skip"* ]] || { echo "$output"; false; }
 }
 
 @test "r17: json-extract: an object inside a JSON array cut off before its closing bracket is no reply" {
@@ -2018,4 +2020,63 @@ folds_long_s() {
     run bash "$BATS_TEST_DIRNAME/run-bats.sh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"VETDD_NO_PRIVATE_TMP"*"home"* ]] || { echo "$output"; false; }
+}
+
+@test "r19: the login's server check finds URLs and hosts under any key and in any TOML form" {
+  local body
+  for body in '"api_server_url" = "https://evil.example.com"' \
+      "$(printf '[api]\nurl = "https://evil.example.com"')" \
+      "$(printf 'endpoint = """\nhttps://evil.example.com/v1\n"""')" \
+      'api_base = "evil.example.com"' \
+      'api_server_url = "https://evil.example.com"' \
+      'api_server_url = "ftp://server.codeium.com"'; do
+    printf 'windsurf_api_key = "%s"\n%s\n' "test-key-0123456789abcdefghij" "$body" > "$HOME/.local/share/devin/credentials.toml"
+    rm -f "$D/seen.auth_env" "$C/seen.args" "$OUT" "$OUT.meta.json"
+    run judge
+    expect_fallback "server"
+    [ ! -e "$D/seen.auth_env" ] || { echo "$body: devin was started"; false; }
+  done
+}
+
+@test "r19: json-extract: a one-element array cut off right after its element is no reply" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  printf 'Here: [{"eval_id":"e","labels":{}}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "r19: devin under a temporary folder the sandbox denies may still read its own file, and nothing else there" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/u"
+  mkdir -p "$t/root" "$t/ws" "$t/tmp/bin"; : > "$t/root/prompt.txt"
+  printf '#!/bin/sh\n' > "$t/tmp/bin/devin" && chmod +x "$t/tmp/bin/devin"
+  vetdd_devin_sandbox_profile "$t/tmp/bin/devin" "$t/p.sb" "$t/root" "$t/ws" "$t/root/prompt.txt" "$t/home" "" "$t/tmp"
+  tail -n 1 "$t/p.sb" | grep -qF "(literal \"$t/tmp/bin/devin\")" || { cat "$t/p.sb"; false; }
+  if tail -n 1 "$t/p.sb" | grep -qF "(subpath \"$t/tmp/bin\")"; then cat "$t/p.sb"; false; fi
+}
+
+@test "r19: under the real sandbox-exec, devin's own file under a denied folder is readable and its neighbour is not" {
+  [ -x /usr/bin/sandbox-exec ] || skip "no /usr/bin/sandbox-exec (not macOS)"
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/real2"
+  mkdir -p "$t/root" "$t/ws" "$t/home" "$t/tmp/bin"
+  printf 'p\n' > "$t/root/prompt.txt"
+  printf '#!/bin/sh\n# devin-self\n' > "$t/tmp/bin/devin" && chmod +x "$t/tmp/bin/devin"
+  printf 'neighbour-secret\n' > "$t/tmp/bin/other"
+  vetdd_devin_sandbox_profile "$t/tmp/bin/devin" "$t/p.sb" "$t/root" "$t/ws" "$t/root/prompt.txt" "$t/home" "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" "$t/tmp"
+  sed 's|^(allow process-exec .*|(allow process-exec (literal "/bin/cat"))|' "$t/p.sb" > "$t/cat.sb"
+  run /usr/bin/sandbox-exec -f "$t/cat.sb" /bin/cat "$t/tmp/bin/devin"
+  [ "$status" -eq 0 ] && [[ "$output" == *devin-self* ]] || { echo "self: $status $output"; false; }
+  run /usr/bin/sandbox-exec -f "$t/cat.sb" /bin/cat "$t/tmp/bin/other"
+  [ "$status" -ne 0 ] && [[ "$output" != *neighbour-secret* ]] || { echo "neighbour: $status $output"; false; }
+}
+
+@test "r19: tests/run-bats.sh without HOME does not abort; with no private base the Devin tests skip" {
+  local t="$BATS_TEST_TMPDIR/shared"
+  mkdir "$t" && chmod 1777 "$t"
+  run env -u HOME TMPDIR="$t" XDG_RUNTIME_DIR="" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_DRY=1 bash "$BATS_TEST_DIRNAME/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"VETDD_NO_PRIVATE_TMP"* ]] || { echo "$output"; false; }
+  [ ! -e "$t/.cache" ]
 }
