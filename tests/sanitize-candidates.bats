@@ -833,3 +833,22 @@ exec /bin/mv "$@"'
   LC_ALL="$loc" run san --src "$SRC" --label c1 --dest "$DEST" --strip "variant${x}x" --allow-words '*:variant'
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+
+@test "r16: SWE model ids with a suffix are redacted (swe-2-1-high_report.md, swe-2-1-high-fast, swe-1.5-preview, swe-2.1-codex, swe-grep); issue keys stay" {
+  printf 'see swe-2-1-high_report.md; tried swe-2-1-high-fast, swe-1.5-preview, swe-2.1-codex and swe-grep. SWE-1234 and SWE-42-fix-login stay.\n' > "$SRC/NOTES.md"
+  san --src "$SRC" --label c1 --dest "$DEST"
+  if grep -qiE 'swe-[0-9][.-]|swe-grep|high|fast|preview|codex|_report' "$DEST/c1/artifact/NOTES.md"; then cat "$DEST/c1/artifact/NOTES.md"; false; fi
+  grep -q 'SWE-1234 and SWE-42-fix-login stay' "$DEST/c1/artifact/NOTES.md" || { cat "$DEST/c1/artifact/NOTES.md"; false; }
+  run "$SCRIPTS/check-blind.sh" "$DEST" --profile judge
+  [ "$status" -eq 0 ]
+}
+
+@test "r16: check-blind finds a SWE model id with a suffix" {
+  local n
+  for n in swe-2-1-high_report.md swe-2-1-high-fast swe-1.5-preview swe-2.1-codex swe-grep; do
+    mkdir -p "$BATS_TEST_TMPDIR/cb/c1"
+    printf 'judged by %s\n' "$n" > "$BATS_TEST_TMPDIR/cb/c1/note.md"
+    run "$SCRIPTS/check-blind.sh" "$BATS_TEST_TMPDIR/cb" --profile judge
+    [ "$status" -ne 0 ] || { echo "$n: $output"; false; }
+  done
+}

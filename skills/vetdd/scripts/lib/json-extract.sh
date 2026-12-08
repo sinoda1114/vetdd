@@ -33,8 +33,9 @@ vetdd_last_json_object() {
     # corrected verdict missing labels): it is the answer, for the schema check to refuse, never the
     # provisional verdict before it.
     my $partial;
-    # $badlate: a "{" span after the last keyed object that does not parse but names a key (a
-    # corrected verdict with a trailing comma): the provisional verdict before it is no answer.
+    # $badlate: a "{" span after the last keyed object that does not parse or never closes but names
+    # a key (a corrected verdict with a trailing comma, or cut off): the provisional verdict before it
+    # is no answer.
     my $badlate = 0;
     while ($i < $n) {
       my $c = substr($s, $i, 1);
@@ -51,7 +52,15 @@ vetdd_last_json_object() {
         elsif ($ch eq "{" || $ch eq "[") { $d++ }
         elsif ($ch eq "}" || $ch eq "]") { $d--; if ($d == 0) { $j = $k; last } }
       }
-      if ($j < 0) { exit 1 if ++$open >= 500; $i++; next }
+      if ($j < 0) {
+        exit 1 if ++$open >= 500;
+        # A "{" after the last keyed object that never closes but names a key (a corrected verdict
+        # cut off before its closing brace) is no answer either: the provisional verdict is not kept.
+        if ($c eq "{" && defined $keyed) {
+          my $rest = substr($s, $i); $walked += length $rest; exit 1 if $walked > 20_000_000;
+          $badlate = 1 if grep { $rest =~ /"\Q$_\E"\s*:/ } @keys;
+        }
+        $i++; next }
       my $span = substr($s, $i, $j - $i + 1);
       $decoded += length $span; exit 1 if $decoded > 8 * (1 << 20);
       my $v = eval { $json->decode($span) };

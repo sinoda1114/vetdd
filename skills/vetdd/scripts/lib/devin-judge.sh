@@ -282,11 +282,20 @@ d_run_limited() {
 # vetdd_cred_match <file>: whether <file> holds one of the values given on stdin (one per line).
 # Both sides are compared as written and with everything but letters and digits taken out and letters
 # lower-cased, so a value spaced apart or split by punctuation is found too; JSON escapes in <file> are
-# decoded first. (A value re-encoded otherwise, base64 or reversed, is not found: see README.) Returns
+# decoded first. A value of 12 bytes or more is also looked for reversed, in ROT13, in hex (either
+# case), and in base64 (standard and URL-safe) and base32 at any byte offset (the characters that
+# depend only on the value). Other encodings are not found (see README). Returns
 # 0 on a match, 1 on none, and 2 when the check cannot run (no value given, <file> unreadable): a
 # caller treats 2 as a match, never as none. The values stay in memory, never in a file.
 vetdd_cred_match() {
-  perl -e '
+  perl -MMIME::Base64 -e '
+    sub b32 { my $b = unpack "B*", shift; $b .= "0" x ((5 - length($b) % 5) % 5);
+      join "", map { ("A" .. "Z", 2 .. 7)[oct "0b$_"] } $b =~ /(.{5})/g }
+    # The characters of <enc>(k pad bytes . x) that depend on x alone: drop the head that holds pad
+    # bits and a last character that would hold bits of what follows.
+    sub inner { my ($enc, $bits, $k, $x) = @_; my $e = $enc->(("\0" x $k) . $x); $e =~ s/=+$//;
+      my $head = int((8 * $k + $bits - 1) / $bits); my $tail = (8 * ($k + length $x)) % $bits ? 1 : 0;
+      substr($e, $head, length($e) - $head - $tail) }
     my @vals = grep { length } map { chomp; $_ } <STDIN>;
     @vals or exit 2;
     local $/; open(my $f, "<", shift) or exit 2; my $t = <$f>; $t = "" unless defined $t;
@@ -301,10 +310,26 @@ vetdd_cred_match() {
     }
     for my $x (@vals) {
       (my $nx = lc $x) =~ s/[^a-z0-9]//g;
+      # Forms compared with the text lower-cased, letters and digits only.
+      my @norm = length($nx) >= 12 ? ($nx, scalar reverse($nx)) : ();
+      my (@b64, @b32);
+      if (length($x) >= 12) {
+        (my $rot = $nx) =~ tr/a-z/n-za-m/;
+        push @norm, $rot, unpack("H*", $x);
+        for my $k (0 .. 2) {
+          my $e = inner(sub { encode_base64($_[0], "") }, 6, $k, $x);
+          (my $u = $e) =~ tr{+/}{-_};
+          push @b64, $e, $u;
+        }
+        push @b32, inner(\&b32, 5, $_, $x) for 0 .. 4;
+      }
       for my $s (@texts) {
         exit 0 if index($s, $x) >= 0;
         (my $ns = lc $s) =~ s/[^a-z0-9]//g;
-        exit 0 if length($nx) >= 12 && index($ns, $nx) >= 0;
+        for my $n (@norm) { exit 0 if length($n) >= 12 && index($ns, $n) >= 0 }
+        (my $ws = $s) =~ s/\s+//g; my $uw = uc $ws;
+        for my $n (@b64) { exit 0 if length($n) >= 12 && index($ws, $n) >= 0 }
+        for my $n (@b32) { exit 0 if length($n) >= 12 && index($uw, $n) >= 0 }
       }
     }
     exit 1' "$1"
@@ -494,6 +519,7 @@ d_check_work() {
 # Devin's copy (of the blind-checked copy) is read-only in a tree of its own; its root (home, config,
 # login copy, prompt, output, export) is another private tree. Both are removed before codex runs.
 vetdd_devin_judge() {
+  d_judged=""
   d_bin="${VETDD_DEVIN_BIN:-devin}"
   d_path="$(vetdd_abs_exe "$d_bin")" \
     || { fallback_reason="devin CLI not found as an executable file ($(printf '%s' "${d_bin##*/}" | vetdd_printable)); install it and run \`devin auth login\`, or set VETDD_DEVIN_BIN"; return 1; }
@@ -583,14 +609,22 @@ $(d_cred_values "$d_cred")"
   vetdd_devin_manifest "$work" > "$d_root/jdir.before" 2>/dev/null || rm -f "$d_root/jdir.before"
   # Both files are in $d_root, which devin (the same user) could write: their sha256 stays in memory,
   # and a file that no longer has it counts as one that could not be written (cannot-check).
-  # An entry the manifest cannot check (a name with a control character, a special file) would stop
-  # the run at the first check of the codex input: it is a reason to fall back, found before devin runs.
-  if grep -q '^other	' "$d_root/jdir.before" "$d_root/manifest.before" 2>/dev/null; then
-    fallback_reason="the judge input holds an entry the manifest cannot check (a name with a control character, or a special file), so devin is not used"
+  # A manifest that could not be taken at all (the walk failed) is no change devin made: fall back
+  # before devin runs, instead of a false "changed" stop after it.
+  if [ ! -s "$d_root/manifest.before" ] || [ ! -s "$d_root/jdir.before" ]; then
+    fallback_reason="the manifest of the judge input could not be taken, so devin's copy could not be checked after the run; devin is not used"
     return 1
+  fi
+  # An entry the manifest cannot check (a name with a control character, a special file) is in the
+  # candidates' files: a stop, not a fallback, as for a .devin in the copy (a candidate's file names
+  # must not choose the judge).
+  if grep -q '^other	' "$d_root/jdir.before" "$d_root/manifest.before" 2>/dev/null; then
+    die "the judge input holds an entry the manifest cannot check (a name with a control character, or a special file); a candidate's files must not choose the judge, so the run is stopped (rename or remove it)" 3
   fi
   d_mb_sum="$(vetdd_sha256 "$d_root/manifest.before" 2>/dev/null)"
   d_jb_sum="$(vetdd_sha256 "$d_root/jdir.before" 2>/dev/null)"
+  [ -n "$d_mb_sum" ] && [ -n "$d_jb_sum" ] \
+    || { fallback_reason="the manifest of the judge input could not be hashed, so devin is not used"; return 1; }
   # The login is checked in the same private environment the judge runs in. Its output stays out of
   # the reason (which reaches <out>.meta.json): it goes to the log only when it holds nothing secret.
   # auth status and --version run in devin's private home, not in the copy.
@@ -637,6 +671,10 @@ $(d_cred_values "$d_cred")"
   # gained a .devin since the first check.
   d_recheck || return 1
   printf '=== devin judge (%s) ===\n' "$model" >> "$log"
+  # From here devin has read the candidates: a failure after this point (no JSON, a timeout, a nonzero
+  # exit, another model) could be what a candidate's text asked for, so judge.sh stops instead of
+  # handing the same input to codex (whose sandbox reads the whole disk).
+  d_judged=1
   d_rc=0
   d_run_limited "$devin_timeout" "$d_root/out.txt" "$d_root/err.txt" --model "$model" --sandbox \
     --permission-mode normal --respect-workspace-trust false --process-model in-process \

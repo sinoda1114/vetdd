@@ -4,19 +4,21 @@
 # Engine (2026-12-07): the default judge is swe-2-1-high on Devin CLI; a judge model whose name starts
 # with swe- (any case) runs on Devin, any other on codex. The author moved ChatGPT to a cheaper plan,
 # SWE-2.1 is free on Devin CLI, and on the author's own benchmark (a general agent with a neutral
-# prompt) SWE-2.1 high tied GPT-6.2 Sol at finding vulnerabilities. When Devin cannot deliver (devin
-# missing, not logged in, a workspace it must not start in, a nonzero exit, past VETDD_DEVIN_TIMEOUT
-# seconds (default 1200), no output, no JSON object in it, or an agent step of its export on another
-# model), judge.sh says why on stderr, removes everything of Devin's, and runs the codex judge below with
+# prompt) SWE-2.1 high tied GPT-6.2 Sol at finding vulnerabilities. When Devin cannot start (devin
+# missing, not logged in, a plugin installed, no sandbox profile, a workspace it must not start in),
+# judge.sh says why on stderr, removes everything of Devin's, and runs the codex judge below with
 # `models.sh judge-fallback` (gpt-6.2-sol), recording the reason in <out>.meta.json (judge_engine,
 # fallback_from, fallback_reason). The fallback sends the judge input to codex's provider as well:
 # VETDD_JUDGE_FALLBACK=none (default codex) stops the run blocked instead (exit 3), for an agreement
 # (SKILL.md Q4) that authorizes Devin's provider only; under none a judge model that runs on codex is
-# refused (exit 2), so an inherited VETDD_MODEL_JUDGE cannot send to codex. A verdict Devin returned that fails its checks is
+# refused (exit 2), so an inherited VETDD_MODEL_JUDGE cannot send to codex. A failure after devin ran
+# on the candidates (a nonzero exit, past VETDD_DEVIN_TIMEOUT seconds (default 1200), no output, no
+# JSON object in it, an agent step of its export on another model) stops the run (exit 3) instead: a
+# candidate's text could have caused it, and must not choose codex. A verdict Devin returned that fails its checks is
 # not a fallback case (exit 5). When the fallback fails too, the exit code is codex's (3 or 6) and the
 # message names both.
 # Devin works in a copy of its own of the copy below, in a private tree of its own (its home, config,
-# login link, prompt, output, and export are in another), made read-only right before it starts. It does
+# login copy, prompt, output, and export are in another), made read-only right before it starts. It does
 # not start when that copy holds .devin, .cognition, .windsurf, or .agents at any depth and in any letter case, when a directory
 # above it does (a dangling link counts), or when the copy is inside a git work tree or git cannot tell (git
 # runs with none of the caller's settings, on the copy's parent, never inside the copy:
@@ -35,8 +37,8 @@
 # Devin Cloud's included; only read, grep, and glob allowed; the shell (exec), edit, write, web, MCP
 # tools and Fetch denied; subagents off, with their model pinned to the judge's; the network allowing
 # only a domain that does not exist and denying every other); XDG_DATA_HOME a private one holding only
-# a link to the user's devin/credentials.toml (never copied; a token devin refreshes in place of the
-# link is written back when the user's file is unchanged); TMPDIR a private one; and TERM=dumb. Devin has
+# a 0600 copy of the user's devin/credentials.toml (a token devin refreshes there is never written
+# back; a WARN says so); TMPDIR a private one; and TERM=dumb. Devin has
 # no --output-schema: the prompt gets the second block of references/judge-prompt.md (the JSON object
 # alone, with the schema), and the reply is the last top-level JSON object (one with the verdict's
 # keys first) of devin's own final answer, the last agent step's message in its export, not of its
@@ -45,8 +47,10 @@
 # apart, exits 8 (the secret check knows shapes, not this token's); when no value can be read for this
 # check, devin is not used. The devin version is recorded in <out>.meta.json (devin_version). The verdict is checked against the rubric the judges were given,
 # by its sha256 (exit 7 when it changed). Known limit: Devin's file-read tools do not honor Read(...)
-# deny rules, so the judge can read outside its copy, as codex's read-only sandbox can; writes and the
-# network are blocked. Devin's stdout, stderr, and `devin auth status` output go to the judge log only
+# deny rules, so devin runs under a sandbox-exec profile that denies reads under HOME, /Users,
+# /Volumes, /private/tmp, and the user's temporary folder except its own root, copy, and prompt (the
+# system's folders and a repository outside HOME stay readable; codex's read-only sandbox reads the
+# whole disk); writes and the network are blocked. Devin's stdout, stderr, and `devin auth status` output go to the judge log only
 # when they hold nothing secret (never into the fallback reason); its export (which can hold what it
 # read) stays in the private tree and is removed with it.
 # Usage: judge.sh --rubric <file> --candidates <dir> --out <json> --eval-id <id> --run-id <id>
@@ -372,7 +376,7 @@ keep_login() {
 priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 # The names the login checks read (vetdd_login_values) too: a caller's exported user_home or d_cred
 # never decides which logins a reply is checked against.
-user_home=""; jhome=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
+user_home=""; jhome=""; d_judged=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
 cleanup() {
   vetdd_devin_remove
   [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }
@@ -653,6 +657,9 @@ if [ "$engine" = devin ]; then
     # Devin's root (its copy, prompt, output, export) goes before anything else reads the disk: the
     # fallback judges afresh, never next to the failed judge's scores.
     vetdd_devin_remove
+    if [ -n "${d_judged:-}" ]; then
+      die "the Devin judge ($model) ran on the candidates but could not deliver ($(printf '%s' "$fallback_reason" | vetdd_printable)); a candidate's text could have caused that, so the judge input does not go to codex and the run is stopped. Run it again, or judge it with a codex model named in --model (--model $fallback_model)" 3
+    fi
     if [ "$judge_fallback" = none ]; then
       die "the Devin judge ($model) could not deliver ($(printf '%s' "$fallback_reason" | vetdd_printable)), and VETDD_JUDGE_FALLBACK=none keeps the judge input from going to codex; the run is blocked" 3
     fi
@@ -757,7 +764,8 @@ fi
 # match shapes and devin's own login. Hex (a sha256 a reply quotes) has no upper case and passes; "/",
 # "_", and "-" end a run, so a long path or identifier with separators passes too. This narrows the
 # limit in README (the judge can read outside its copy); it does not close it: a secret re-encoded
-# otherwise (spaced, reversed, short pieces) still passes. An OS sandbox for devin's reads is not used.
+# otherwise (short pieces, other encodings) still passes. Devin's reads are narrowed by its sandbox
+# profile (lib/devin-judge.sh); codex's are not.
 enc_hits="$(vetdd_encoded_runs "$work/reply.json" "$jdir" "$work/prompt.txt")" || die "the encoded-text check on the judge's reply failed; nothing was written to $out" 1
 if [ -n "$enc_hits" ]; then
   printf '%s\n' "$enc_hits" >&2

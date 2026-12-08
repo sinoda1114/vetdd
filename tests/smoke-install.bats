@@ -7,6 +7,8 @@
 load test_helper
 
 setup() {
+  # The smoke judges with the Devin judge, which needs a private temporary directory (tests/run-bats.sh).
+  [ -z "${VETDD_NO_PRIVATE_TMP:-}" ] || skip "$VETDD_NO_PRIVATE_TMP"
   isolate_git
   unset CODEX_HOME XDG_DATA_HOME XDG_CONFIG_HOME
   export CLAUDE_CONFIG_DIR="$HOME/.claude"

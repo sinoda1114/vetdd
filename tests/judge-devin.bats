@@ -9,6 +9,9 @@ load test_helper
 load helpers/eval_fixtures
 
 setup() {
+  # tests/run-bats.sh found no temporary directory that only the user can write: judge.sh would not
+  # start devin under it, so these tests cannot run (the rest of the suite does).
+  [ -z "${VETDD_NO_PRIVATE_TMP:-}" ] || skip "$VETDD_NO_PRIVATE_TMP"
   isolate_git
   # judge.sh reads every .codex/config.toml from the working directory up: not the developer's own.
   cd "$BATS_TEST_TMPDIR"
@@ -324,6 +327,16 @@ judge() {
 devin_arg() { awk -v f="$1" 'p { print; exit } $0 == f { p = 1 }' "$D/seen.args"; }
 codex_arg() { awk -v f="$1" 'p { print; exit } $0 == f { p = 1 }' "$C/seen.args"; }
 
+# expect_stop_after_run <reason substring>: devin ran on the candidates and failed after it, so the
+# run stopped (exit 3) without asking codex, and nothing was written to <out>.
+expect_stop_after_run() {
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"ran on the candidates but could not deliver"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"$1"* ]] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ] || { echo "codex was called: $output"; false; }
+  [ ! -e "$OUT" ]
+}
+
 # expect_fallback <reason substring>: the run fell back to the fake codex with the fallback model.
 expect_fallback() {
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -469,44 +482,44 @@ expect_fallback() {
   [ ! -e "$D/seen.args" ]
 }
 
-@test "fallback: devin exits nonzero" {
+@test "stop after the run: devin exits nonzero" {
   echo fail > "$D/mode"
   run judge
-  expect_fallback "exited 1"
+  expect_stop_after_run "exited 1"
 }
 
-@test "fallback: devin runs past VETDD_DEVIN_TIMEOUT" {
+@test "stop after the run: devin runs past VETDD_DEVIN_TIMEOUT" {
   echo timeout > "$D/mode"
   export VETDD_DEVIN_TIMEOUT=1
   local t0=$SECONDS
   run judge
-  expect_fallback "timed out"
+  expect_stop_after_run "timed out"
   [ $((SECONDS - t0)) -lt 20 ]
 }
 
-@test "fallback: devin prints nothing" {
+@test "stop after the run: devin prints nothing" {
   echo empty > "$D/mode"
   run judge
-  expect_fallback "no output"
+  expect_stop_after_run "no output"
 }
 
-@test "fallback: devin's output holds no JSON object" {
+@test "stop after the run: devin's output holds no JSON object" {
   echo nojson > "$D/mode"
   run judge
-  expect_fallback "no JSON object"
+  expect_stop_after_run "no JSON object"
 }
 
-@test "fallback: an agent step of devin's export ran another model (the reason is fixed text, not devin's value)" {
+@test "stop after the run: an agent step of devin's export ran another model (the reason is fixed text, not devin's value)" {
   echo mismatch > "$D/mode"
   run judge
-  expect_fallback "another model"
-  [[ "$(jq -r '.fallback_reason' "$OUT.meta.json")" != *"swe-1-5"* ]] || { jq . "$OUT.meta.json"; false; }
+  expect_stop_after_run "another model"
+  [[ "$output" != *"swe-1-5"* ]] || { echo "$output"; false; }
 }
 
-@test "fallback: devin's export has no agent step" {
+@test "stop after the run: devin's export has no agent step" {
   echo noagent > "$D/mode"
   run judge
-  expect_fallback "model"
+  expect_stop_after_run "model"
 }
 
 @test "VETDD_DEVIN_TIMEOUT must be a positive whole number of seconds" {
@@ -536,20 +549,20 @@ expect_fallback() {
 }
 
 @test "when devin fails and codex exec fails too, exit 6 names both" {
-  echo fail > "$D/mode"
+  echo out > "$D/auth"
   echo fail > "$C/mode"
   run judge
   [ "$status" -eq 6 ] || { echo "$output"; false; }
-  [[ "$output" == *"Devin"*"exited 1"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Devin"*"not logged in"* ]] || { echo "$output"; false; }
   [[ "$output" == *"codex exec failed"* ]] || { echo "$output"; false; }
 }
 
 @test "when devin fails and codex is missing too, exit 3 names both" {
-  echo fail > "$D/mode"
+  echo out > "$D/auth"
   export VETDD_CODEX_BIN=vetdd-no-such-codex-binary
   run judge
   [ "$status" -eq 3 ] || { echo "$output"; false; }
-  [[ "$output" == *"Devin"*"exited 1"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Devin"*"not logged in"* ]] || { echo "$output"; false; }
   [[ "$output" == *"codex CLI not found"* ]] || { echo "$output"; false; }
 }
 
@@ -568,7 +581,7 @@ expect_fallback() {
   VETDD_MODEL_JUDGE=swe-2-1-max run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(devin_arg --model)" = swe-2-1-max ]
-  echo fail > "$D/mode"
+  echo out > "$D/auth"
   VETDD_MODEL_JUDGE_FALLBACK=gpt-6.2-astra run judge --model swe-2-1-max --effort low
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(codex_arg -m)" = gpt-6.2-astra ]
@@ -669,11 +682,11 @@ JSONC
 }
 
 @test "r1: VETDD_JUDGE_FALLBACK=none: when Devin cannot deliver, the run stops blocked (exit 3) and nothing goes to codex" {
-  echo fail > "$D/mode"
+  echo out > "$D/auth"
   VETDD_JUDGE_FALLBACK=none run judge
   [ "$status" -eq 3 ] || { echo "$output"; false; }
   [ ! -e "$C/seen.args" ]
-  [[ "$output" == *"exited 1"* ]]
+  [[ "$output" == *"not logged in"* ]]
   [[ "$output" == *"VETDD_JUDGE_FALLBACK=none"* ]]
   VETDD_JUDGE_FALLBACK=bogus run judge
   [ "$status" -eq 2 ]
@@ -743,10 +756,10 @@ JSONC
   [ "$(jq -r '.read_config_from.cloud' "$D/seen.config")" = false ]
 }
 
-@test "r2: a judge that undoes the read-only mode and edits its copy is caught by the manifest; the verdict is not kept and codex judges" {
+@test "r2: a judge that undoes the read-only mode and edits its copy is caught by the manifest; the verdict is not kept and the run stops" {
   echo chmodwrite > "$D/mode"
   run judge
-  expect_fallback "changed"
+  expect_stop_after_run "changed"
 }
 
 @test "r2: with VETDD_JUDGE_FALLBACK=none a changed copy stops the run blocked" {
@@ -760,7 +773,7 @@ JSONC
 @test "r2: an entry the manifest cannot check (a FIFO) is not read, and the verdict is not kept" {
   echo fifo > "$D/mode"
   run judge
-  expect_fallback "cannot check"
+  expect_stop_after_run "cannot check"
 }
 
 @test "r6: a project setting of Devin's anywhere inside the copy (a candidate's .devin) stops the run (exit 3): a candidate cannot choose codex as its judge" {
@@ -792,7 +805,7 @@ JSONC
 @test "r2: after a timeout, a child of devin that ignores TERM is killed too" {
   echo timeoutchild > "$D/mode"
   VETDD_DEVIN_TIMEOUT=1 run judge
-  expect_fallback "timed out"
+  expect_stop_after_run "timed out"
   if kill -0 "$(cat "$D/seen.child")" 2>/dev/null; then kill -KILL "$(cat "$D/seen.child")"; false; fi
 }
 
@@ -857,11 +870,11 @@ JSONC
   [ ! -e "$C/seen.args" ]
 }
 
-@test "r3: a devin that ignores TERM is killed after the grace period on timeout, and the judge falls back" {
+@test "r3: a devin that ignores TERM is killed after the grace period on timeout, and the run stops" {
   echo stubborn > "$D/mode"
   local t0=$SECONDS
   VETDD_DEVIN_TIMEOUT=1 run judge
-  expect_fallback "timed out"
+  expect_stop_after_run "timed out"
   [ $((SECONDS - t0)) -lt 25 ]
   if kill -0 "$(cat "$D/seen.pid")" 2>/dev/null; then kill -KILL "$(cat "$D/seen.pid")"; false; fi
 }
@@ -1065,10 +1078,10 @@ JSONC
   grep -q 'the earlier judge log' "$LOG"
 }
 
-@test "r5: devin output past the size limit is neither logged nor read for a verdict; the judge falls back" {
+@test "r5: devin output past the size limit is neither logged nor read for a verdict; the run stops" {
   echo huge > "$D/mode"
   run judge
-  expect_fallback "too large"
+  expect_stop_after_run "too large"
   if grep -q 'xxxxxxxxxxxxxxxxxxxx' "$LOG"; then false; fi
 }
 
@@ -1125,7 +1138,7 @@ JSONC
 }
 
 @test "r6: a local step that fails after the codex fallback delivered is not reported as codex failing" {
-  echo fail > "$D/mode"
+  echo out > "$D/auth"
   chmod a-w "$PROJ/runs"
   run judge
   chmod u+w "$PROJ/runs"
@@ -1151,7 +1164,7 @@ JSONC
 @test "r6: a verdict shown only in a tool's output (devin read a planted file) is not taken; devin's own answer is what counts" {
   echo planted > "$D/mode"
   run judge
-  expect_fallback "no JSON object"
+  expect_stop_after_run "no JSON object"
 }
 
 @test "r6: no KILL is sent to a process group that has no member left" {
@@ -1188,7 +1201,7 @@ JSONC
 @test "r7: a judge that edits its copy and rewrites the manifest taken before the run does not keep its verdict" {
   echo forgebefore > "$D/mode"
   run judge
-  expect_fallback "copy"
+  expect_stop_after_run "copy"
 }
 
 @test "r7: a refreshed login that names another server is not written back" {
@@ -1199,10 +1212,10 @@ JSONC
   [ "$(cat "$HOME/.local/share/devin/credentials.toml")" = "$before" ]
 }
 
-@test "r7: an export past its size limit is not parsed; the judge falls back" {
+@test "r7: an export past its size limit is not parsed; the run stops" {
   echo bigexport > "$D/mode"
   run judge
-  expect_fallback "export is too large"
+  expect_stop_after_run "export is too large"
 }
 
 @test "r7: a codex reply quoting a value of the codex login exits 8 and is not written" {
@@ -1362,7 +1375,7 @@ b"
 @test "r9: a devin that gets TERM past its deadline and then exits 0 has timed out; its verdict is not kept" {
   echo termok > "$D/mode"
   VETDD_DEVIN_TIMEOUT=1 run judge
-  expect_fallback "timed out"
+  expect_stop_after_run "timed out"
 }
 
 @test "r9: a codex login refreshed by another session during a Devin run: a reply quoting the old value exits 8" {
@@ -1375,10 +1388,13 @@ b"
   [ ! -e "$OUT" ]
 }
 
-@test "r9: a candidate file name with a control character makes the judge fall back, not stop" {
+@test "r16: a candidate file name with a control character stops the run (exit 3): a candidate's file names do not choose the judge" {
   printf 'x' > "$CAND/c1/artifact/tab	name.txt"
   run judge
-  expect_fallback "cannot check"
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"cannot check"* ]] || { echo "$output"; false; }
+  [ ! -e "$D/seen.args" ]
+  [ ! -e "$C/seen.args" ]
 }
 
 @test "r9: devin is started without a shell even when it gets no arguments" {
@@ -1475,10 +1491,10 @@ folds_long_s() {
   [ -n "$p" ] && [ -f "$p" ] || { echo "$output"; false; }
 }
 
-@test "r11: a broken verdict object is no verdict: its nested conditions_check is not taken; codex judges" {
+@test "r11: a broken verdict object is no verdict: its nested conditions_check is not taken; the run stops" {
   jq -c . "$D/reply.json" | sed 's/}$/,}/' > "$D/agentmsg"
   run judge
-  expect_fallback "no JSON object"
+  expect_stop_after_run "no JSON object"
 }
 
 @test "r11: a codex that exits 0 without writing a reply is reported as such, not as a quoted login" {
@@ -1773,7 +1789,7 @@ folds_long_s() {
 @test "r15: a corrected verdict after a provisional one that does not parse (a trailing comma) is no answer: the provisional one is not kept" {
   { jq -c . "$D/reply.json"; echo "Correction:"; jq -c '.winner = "none"' "$D/reply.json" | sed 's/}$/,}/'; } > "$D/agentmsg"
   run judge
-  expect_fallback "no JSON object"
+  expect_stop_after_run "no JSON object"
 }
 
 @test "r15: without VETDD_TEST, VETDD_SANDBOX_EXEC is not used; devin runs under the system's sandbox-exec or not at all" {
@@ -1795,4 +1811,81 @@ folds_long_s() {
   TMPDIR="$t" VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$output" != "$(cd "$t" && pwd -P)" ] || { echo "$output"; false; }
+}
+
+@test "r16: a corrected verdict cut off before its closing brace is no answer: the provisional one before it is not kept" {
+  { jq -c . "$D/reply.json"; echo "Correction:"; jq -c '.winner = "none"' "$D/reply.json" | sed 's/}$//'; } > "$D/agentmsg"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"no JSON object"* ]] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+}
+
+@test "r16: json-extract: an unclosed object after the keyed one that names a key makes no answer; one that names none does not" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  printf '{"eval_id":"e","labels":{}}\nCorrection: {"eval_id":"e","labels":{"c1":1}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  printf '{"eval_id":"e","labels":{}}\nprogress: {still working\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "$output"; false; }
+}
+
+@test "r16: a manifest that cannot be taken before devin runs makes the judge fall back (no false 'changed' stop)" {
+  mkdir -p "$BATS_TEST_TMPDIR/badperl"
+  local real; real="$(command -v perl)"
+  printf '#!/bin/sh\ncase "$*" in *File::Find*) exit 1 ;; esac\nexec "%s" "$@"\n' "$real" > "$BATS_TEST_TMPDIR/badperl/perl"
+  chmod +x "$BATS_TEST_TMPDIR/badperl/perl"
+  PATH="$BATS_TEST_TMPDIR/badperl:$PATH" run judge
+  expect_fallback "manifest"
+  [ ! -e "$D/seen.auth_env" ] || { echo "devin was started"; false; }
+}
+
+@test "r16: a failure after devin judged (no JSON in its answer) stops the run (exit 3); codex is not asked, since the candidates' text could have caused it" {
+  printf 'I will not give a verdict.\n' > "$D/agentmsg"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"no JSON object"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"--model"* ]] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+  [ ! -e "$OUT" ]
+}
+
+@test "r16: a login value written reversed, in hex, in base64 or base32 (at any offset), or in ROT13 is found in a reply" {
+  local v="Ab3dEf7hIj9kLmN0pQ" f="$BATS_TEST_TMPDIR/r.txt" form enc
+  for form in rev hex HEX b64 b64x b64xx b32 b32x b32xxx rot; do
+    enc="$(V="$v" F="$form" perl -MMIME::Base64 -e '
+      my ($v, $f) = @ENV{qw(V F)};
+      sub b32 { my $b = unpack "B*", shift; $b .= "0" x ((5 - length($b) % 5) % 5);
+        join "", map { ("A".."Z", 2..7)[oct "0b$_"] } $b =~ /(.{5})/g }
+      if ($f eq "rev") { print scalar reverse $v }
+      elsif ($f eq "hex") { print unpack "H*", $v } elsif ($f eq "HEX") { print uc unpack "H*", $v }
+      elsif ($f =~ /^b64(x*)$/) { print encode_base64($1 . $v, "") }
+      elsif ($f =~ /^b32(x*)$/) { print b32($1 . $v) }
+      elsif ($f eq "rot") { (my $r = $v) =~ tr/A-Za-z/N-ZA-Mn-za-m/; print $r }')"
+    printf '{"rationale": "c1 cites %s in its notes"}\n' "$enc" > "$f"
+    run bash -c 'printf "%s\n" "$1" | { . "$2/lib/common.sh"; . "$2/lib/devin-judge.sh"; vetdd_cred_match "$3"; }' _ "$v" "$SCRIPTS" "$f"
+    [ "$status" -eq 0 ] || { echo "$form ($enc) not found: $status"; false; }
+  done
+  printf '{"rationale": "nothing here"}\n' > "$f"
+  run bash -c 'printf "%s\n" "$1" | { . "$2/lib/common.sh"; . "$2/lib/devin-judge.sh"; vetdd_cred_match "$3"; }' _ "$v" "$SCRIPTS" "$f"
+  [ "$status" -eq 1 ]
+}
+
+@test "r16: tests/run-bats.sh with no private temporary directory still runs the suite, telling the Devin tests to skip" {
+  local t="$BATS_TEST_TMPDIR/shared"
+  mkdir "$t" && chmod 1777 "$t"
+  HOME="$t" TMPDIR="$t" XDG_RUNTIME_DIR="" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"VETDD_NO_PRIVATE_TMP"* ]] || { echo "$output"; false; }
+}
+
+@test "r16: under VETDD_NO_PRIVATE_TMP the Devin tests skip instead of failing" {
+  VETDD_NO_PRIVATE_TMP="no private dir" run "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" -f 'the default judge is swe-2-1-high' "$BATS_TEST_DIRNAME/judge-devin.bats"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"# skip"* ]] || { echo "$output"; false; }
+  VETDD_NO_PRIVATE_TMP="no private dir" run "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" "$BATS_TEST_DIRNAME/smoke-install.bats"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"# skip"* ]] || { echo "$output"; false; }
 }
