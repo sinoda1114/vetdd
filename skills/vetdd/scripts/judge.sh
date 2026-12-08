@@ -61,11 +61,13 @@
 # and the run id. A final verdict (no variants.json) has no label-to-variant map to hide, so no
 # absolute path is refused there. Render references/judge-prompt.md; run Devin (above), or, for a
 # codex model or the fallback, `codex exec` read-only with
-# -C set to the copy and schemas/verdict.schema.json, isolated from the user's codex setup: it runs on
-# the user's CODEX_HOME ($CODEX_HOME, else ~/.codex) for its login (a keyring login stops with exit 3;
-# a config.toml that sends codex to another provider or endpoint stops with exit 3), with HOME a
-# private empty directory (a codex that cannot start there, such as one behind a node version
-# manager's shim, stops with exit 3 before exec), the login kept in that file whatever codex's default store, and
+# -C set to the copy and schemas/verdict.schema.json, isolated from the user's codex setup: a second
+# private temporary directory holds its CODEX_HOME, with only a link to the user's auth.json (from
+# $CODEX_HOME, else ~/.codex; a refreshed token is written back under codex's own locks; a keyring
+# login stops with exit 3) and an empty config.toml, so the user's global AGENTS.md never reaches the
+# judge (a config.toml of the user's or a project's that sends codex to another provider or endpoint
+# stops with exit 3), and its HOME, an empty directory beside it (a codex that cannot start there, such
+# as one behind a node version manager's shim, stops with exit 3 before exec), the login kept in that file whatever codex's default store, and
 # exec runs --ephemeral
 # --ignore-user-config --ignore-rules with notify off, no project docs, web search off, and the core environment only, so the user's
 # config (MCP servers, tools, a model provider of their own), AGENTS.md, personal skills, rules, and
@@ -93,7 +95,7 @@
 # Defaults: --model `models.sh judge`, --effort `models.sh judge-effort` (codex only; a Devin model
 # names its effort); both are validated by models.sh. VETDD_CODEX_BIN overrides the codex binary (tests use a fake). codex runs with an
 # allowlisted environment (PATH, user, locale, terminal, proxy, and CA variables, plus the names in
-# VETDD_JUDGE_KEEP_ENV), with HOME the private one and CODEX_HOME the user's.
+# VETDD_JUDGE_KEEP_ENV), with HOME and CODEX_HOME the private ones.
 # Exit: 0 verdict written and checked; 1 a local step failed (temporary directory, copy, write);
 #       2 usage error; 3 codex missing, unable to start with the private HOME, without the isolation
 #       flags, too old for the model, or not logged in, or an environment entry that cannot be cleared for it;
@@ -281,7 +283,7 @@ done
 keep_names=" $keep_default ${keep_extra[*]+${keep_extra[*]}} "
 compgen -e > /dev/null 2>&1 || die "this bash has no compgen, which judge.sh needs to clear codex's environment" 1
 # Run only in a subshell. export -n, not unset: judge.sh's own variables keep their values even when
-# the caller exported the same names (codex, judge_home), and a readonly one leaves the environment too.
+# the caller exported the same names (codex, jhome), and a readonly one leaves the environment too.
 # No local: a local name would hide a caller's exported variable of the same name (n, f, e), and
 # export -n would reach only the local. These functions run in a subshell, so their globals stay there.
 clear_caller_env() {
@@ -293,7 +295,7 @@ clear_caller_env() {
 }
 clear_codex_env() {
   clear_caller_env
-  export HOME="$judge_home" CODEX_HOME="$user_home"
+  export HOME="$judge_home" CODEX_HOME="$jhome"
 }
 # env_left <clear function> <the names it sets>: what a child would get, read from one (env -0): an
 # entry bash cannot drop (a name that is not a variable name passes through it) stops the judge here,
@@ -311,7 +313,58 @@ env_left() {
   done < <(env -0)
   [ "$seen_home" = 1 ]
 }
-# The private directories, removed on exit.
+# A token codex refreshes may come back as a file in place of the link (written aside, then renamed):
+# write it back, or the user's login keeps the spent token. Only a login (a JSON object with tokens or
+# OPENAI_API_KEY), only when the user's file is as it was at the start (their own codex may have
+# refreshed it meanwhile), and atomically: a private file beside the link's target, synced and renamed
+# over it, so a link the user keeps stays a link. Otherwise a WARN, and the user's login is kept.
+login_note() { printf 'judge.sh: WARN: codex refreshed its login during the judge run; %s. If codex then says you are logged out, run `codex login`\n' "$1" >&2; }
+keep_login() {
+  [ -f "$jhome/auth.json" ] && [ ! -L "$jhome/auth.json" ] || return 0
+  local t="$user_home/auth.json" l n=0 lockdir why
+  while [ -L "$t" ] && [ "$n" -lt 20 ]; do
+    l="$(readlink "$t")"; case "$l" in /*) t="$l" ;; *) t="${t%/*}/$l" ;; esac; n=$((n + 1))
+  done
+  # codex takes the auth.lock of its CODEX_HOME, then auth.json.lock, before it writes auth.json
+  # (0.171.0, measured). The write-back takes the same locks in the same order in the user's
+  # CODEX_HOME, waits at most VETDD_CODEX_LOCK_WAIT seconds (10), and compares and replaces while it
+  # holds them, so a codex of the user's never writes between the compare and the rename.
+  local lock_wait="${VETDD_CODEX_LOCK_WAIT:-10}"
+  case "$lock_wait" in ''|*[!0-9]*) lock_wait=10 ;; esac
+  lockdir="$(cd "$user_home" 2>/dev/null && pwd -P)" || { login_note "your CODEX_HOME cannot be entered, so it was not written back"; return 0; }
+  why="$(perl -MFcntl=:flock,O_RDWR,O_CREAT -MJSON::PP -MDigest::SHA -MFile::Temp=tempfile -MIO::Handle -e '
+    my ($src, $real, $dir, $want, $wait) = @ARGV;
+    sub stop { print $_[0]; exit 1 }
+    open(my $in, "<:raw", $src) or stop("it cannot be read, so it was not written back");
+    my $data = do { local $/; <$in> }; close $in;
+    my $obj = eval { JSON::PP->new->decode($data) };
+    ref $obj eq "HASH" && (exists $obj->{tokens} || exists $obj->{OPENAI_API_KEY})
+      or stop("it is not a login (a JSON object with tokens or OPENAI_API_KEY), so it was not written back");
+    my @held;
+    for my $name ("auth.lock", "auth.json.lock") {
+      sysopen(my $fh, "$dir/$name", O_RDWR | O_CREAT, 0600) or stop("$name in your CODEX_HOME cannot be opened, so it was not written back");
+      my $end = time + $wait;
+      until (flock($fh, LOCK_EX | LOCK_NB)) {
+        stop("a codex holds $name in your CODEX_HOME, so it was not written back") if time >= $end;
+        select(undef, undef, undef, 0.1);
+      }
+      push @held, $fh;
+    }
+    my $d = Digest::SHA->new(256);
+    open(my $cur, "<:raw", $real) or stop("your auth.json cannot be read, so it was not written back");
+    $d->addfile($cur); close $cur;
+    $d->hexdigest eq $want or stop("your auth.json changed meanwhile, so yours was kept");
+    (my $rdir = $real) =~ s{/[^/]*$}{};
+    my ($fh, $tmp) = eval { tempfile("auth.json.XXXXXX", DIR => $rdir, UNLINK => 0) } or stop("it could not be written back to $real");
+    chmod 0600, $tmp;
+    binmode $fh;
+    unless ((print {$fh} $data) && $fh->flush && $fh->sync && close($fh) && rename($tmp, $real)) {
+      unlink $tmp; stop("it could not be written back to $real");
+    }
+  ' "$jhome/auth.json" "$t" "$lockdir" "$auth_sum" "$lock_wait" 2>/dev/null)" \
+    || login_note "${why:-it could not be written back to $t}"
+}
+# The private directories, removed on exit (codex's after its login is written back).
 # A devin still running (an interrupt, a TERM from the caller) is stopped first, so it never writes
 # into a directory being removed or into the next run's log. INT and TERM exit through the EXIT trap.
 # Every name the cleanup reads is set here, before the traps: a value from the caller's environment
@@ -319,10 +372,10 @@ env_left() {
 priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 # The names the login checks read (vetdd_login_values) too: a caller's exported user_home or d_cred
 # never decides which logins a reply is checked against.
-user_home=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
+user_home=""; jhome=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
 cleanup() {
   vetdd_devin_remove
-  [ -z "$priv" ] || rm -rf "$priv"
+  [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }
   # The judge input was read-only only while devin ran; vetdd_devin_remove gave the write bit back.
   [ -z "$work" ] || rm -rf "$work"
 }
@@ -400,26 +453,38 @@ $f" ;; esac
 codex_preflight() {
   command -v "$codex" >/dev/null 2>&1 \
     || die "codex CLI not found ($codex); install it (npm install -g @openai/codex) or set VETDD_CODEX_BIN" 3
-  # codex runs on the user's own CODEX_HOME, so it uses its login and its locks as the user's codex
-  # does (a refreshed token is written in place). exec --ignore-user-config does not read the
-  # user's config.toml (MCP servers, notify, providers): codex 0.171.0 starts no MCP server with it.
-  # Its HOME is a directory of its own, empty (no personal skills under ~/.agents/skills).
+  # The judge runs with a CODEX_HOME of its own that holds only a link to the user's auth.json and an
+  # empty config.toml: the user's global instructions (AGENTS.md, AGENTS.override.md, which
+  # --ignore-user-config still loads on codex 0.171.0), config (MCP servers, notify), skills, rules, and
+  # sessions never reach it, so they cannot steer the grading. Its HOME is another directory of its
+  # own, empty (no personal skills under ~/.agents/skills, no ~/auth.json).
+  # It keeps no secret from the judge: the read-only sandbox reads the whole disk, the link included;
+  # the reply's secret check covers what the judge quotes.
   user_home="${CODEX_HOME:-}"
   [ -n "$user_home" ] || { [ -n "${HOME:-}" ] || die "neither CODEX_HOME nor HOME is set; cannot find the codex login" 3; user_home="$HOME/.codex"; }
   case "$user_home" in /*) ;; *) user_home="$PWD/$user_home" ;; esac
   [ -f "$user_home/auth.json" ] \
-    || die "the judge needs codex's file login, and $user_home/auth.json is missing (the judge runs codex with the file store, whatever config.toml says); set cli_auth_credentials_store = \"file\" in $user_home/config.toml and run \`codex login\`" 3
+    || die "the judge needs codex's file login, and $user_home/auth.json is missing (a keyring login cannot reach the judge's private CODEX_HOME); set cli_auth_credentials_store = \"file\" in $user_home/config.toml and run \`codex login\`" 3
   # --ignore-user-config drops the user's provider settings too, so the judge would go to OpenAI's
   # default endpoint: a config.toml that sends codex elsewhere stops the judge instead.
+  # The private CODEX_HOME's config is empty, so codex goes to OpenAI's default endpoint: the user's
+  # own config (and a project's) is read here, and one that sends codex elsewhere stops the judge.
   why="$(codex_config_refusal "$user_home")" || die "codex is not run: $why, which the judge ignores (it runs codex with --ignore-user-config, on OpenAI's default endpoint); judge with Devin, or run codex without that setting" 3
   # The login's values as they are at the start, in memory, for the reply check (codex may refresh
   # them during the run).
   c_cred_init="$c_cred_init
 $(vetdd_codex_values "$user_home/auth.json")"
-  # One private directory (0700) holds the judge's HOME.
+  # The user's login as it was at the start, as a sha256 the write-back compares with (a cksum can
+  # collide; no copy of the login is kept anywhere).
+  auth_sum="$(vetdd_sha256 "$user_home/auth.json")" || die "cannot read $user_home/auth.json" 3
+  # One private directory (0700) holds the judge's CODEX_HOME and its HOME.
   priv="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-codex.XXXXXX")" || die "cannot create a temporary directory" 1
-  judge_home="$priv/home"
-  mkdir "$judge_home" || { rm -rf "$priv"; die "cannot create $judge_home" 1; }
+  jhome="$priv/codex"; judge_home="$priv/home"
+  mkdir "$jhome" "$judge_home" || { rm -rf "$priv"; die "cannot create $jhome" 1; }
+  ln -s "$user_home/auth.json" "$jhome/auth.json" || die "cannot link the codex login into $jhome" 1
+  # An empty config.toml: -c mcp_servers={} does not remove the user's MCP servers (codex 0.171.0
+  # still lists them), and a CODEX_HOME whose config holds none starts with none.
+  ( umask 077 && : > "$jhome/config.toml" ) || die "cannot write an empty config.toml in $jhome" 1
   # Every codex call from here runs with the private HOME too, so codex is checked to start there before
   # exec. A codex that starts through a node version manager's shim (an npm install under mise, asdf,
   # Volta) looks for its versions under $HOME and fails there: it stops here with a clear message, not in
@@ -631,8 +696,8 @@ fi
 # Every kind, always: --allow-secrets covers input paths a human checked, not what the judge may
 # have read outside the copy and quoted.
 # Every judge's reply (codex's too) is checked against the values of the logins it could read and
-# quote: devin's credentials and codex's auth.json (as at the start, and as now: codex refreshes it in
-# place). First: a reply that matches is never kept, not even beside the log.
+# quote: devin's credentials and codex's auth.json (as at the start, as now, and as codex refreshed it
+# in its private CODEX_HOME). First: a reply that matches is never kept, not even beside the log.
 # A login kept only in a keyring has no values here.
 login_values="$(vetdd_login_values)"
 if [ -n "$login_values" ]; then

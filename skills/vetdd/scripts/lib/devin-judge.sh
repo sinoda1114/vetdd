@@ -290,15 +290,18 @@ vetdd_cred_match() {
 
 # vetdd_login_values: the values of the logins a judge could read and quote, one per line: devin's
 # credentials (as read at the start of a Devin run, and as they are now) and codex's auth.json (as
-# read at the start, and as it is now: codex refreshes it in place). judge.sh
+# read at the start, as it is now, and as codex refreshed it in its private CODEX_HOME). judge.sh
 # checks every judge's reply against them, and d_log_checked what goes to the log.
 vetdd_login_values() {
   local c="${user_home:-${HOME:-/nonexistent}/.codex}/auth.json"
-  [ -n "${user_home:-}" ] || [ -z "${CODEX_HOME:-}" ] || c="$CODEX_HOME/auth.json"
+  [ -n "${user_home:-}" ] || [ -z "${CODEX_HOME:-}" ] || [ "${CODEX_HOME:-}" = "${jhome:-}" ] || c="$CODEX_HOME/auth.json"
   [ -z "${d_cred_init:-}" ] || printf '%s\n' "$d_cred_init"
   d_cred_values "${d_cred:-${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}/devin/credentials.toml}"
   [ -z "${c_cred_init:-}" ] || printf '%s\n' "$c_cred_init"
   vetdd_codex_values "$c"
+  # A token codex refreshed during the run replaces the link in its private CODEX_HOME; it reaches the
+  # user's file only at exit.
+  [ -z "${jhome:-}" ] || vetdd_codex_values "$jhome/auth.json"
   return 0
 }
 
