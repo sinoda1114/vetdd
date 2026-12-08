@@ -56,7 +56,10 @@ if [ "$1" = plugins ] && [ "${2:-}" = list ]; then
   # the file plugins beside the fake overrides the output, plugins_rc the exit code.
   env > "$d/seen.plugins_env"
   pwd > "$d/seen.plugins_pwd"
-  if [ -f "$d/plugins" ]; then cat "$d/plugins"; else echo "No plugins installed."; fi
+  # Only the in-process side (where the judge runs) answers no plugins; the daemon side lists one.
+  if [ -f "$d/plugins" ]; then cat "$d/plugins"
+  elif [ "$*" = "plugins list --process-model in-process" ]; then echo "No plugins installed."
+  else echo "acme-hooks 1.0.0 (daemon)"; fi
   exit "$(cat "$d/plugins_rc" 2>/dev/null || echo 0)"
 fi
 if [ "$1" = auth ] && [ "${2:-}" = status ]; then

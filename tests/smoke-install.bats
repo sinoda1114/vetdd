@@ -37,7 +37,10 @@ FAKE
   cat > "$BATS_TEST_TMPDIR/fake/devin" <<'FAKE'
 #!/bin/sh
 if [ "$1" = auth ]; then echo "Logged in (via Devin)."; exit 0; fi
-if [ "$1" = plugins ]; then echo "No plugins installed."; exit 0; fi
+if [ "$1" = plugins ]; then
+  if [ "$*" = "plugins list --process-model in-process" ]; then echo "No plugins installed."; else echo "acme-hooks 1.0.0 (daemon)"; fi
+  exit 0
+fi
 model=""; exp=""; prev=""
 for a in "$@"; do [ "$prev" = --model ] && model="$a"; [ "$prev" = --export ] && exp="$a"; prev="$a"; done
 d="$(mktemp -d)"

@@ -549,7 +549,8 @@ $(d_cred_values "$d_cred")"
   # not stopped by the tool permissions: devin judges only when it lists none, asked in the same
   # private environment the judge runs in.
   d_rc=0
-  d_run_limited 30 "$d_root/plugins.out" "$d_root/plugins.err" plugins list || d_rc=$?
+  # --process-model in-process: the list of the side the judge runs on (without it, the daemon's).
+  d_run_limited 30 "$d_root/plugins.out" "$d_root/plugins.err" plugins list --process-model in-process || d_rc=$?
   d_check_work
   if [ -e "$d_root/timed-out" ]; then
     fallback_reason="\`devin plugins list\` did not answer within 30s, so whether a plugin (whose hooks run outside the judge's permissions) is installed is unknown; devin is not used"; return 1
