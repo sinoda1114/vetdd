@@ -631,8 +631,8 @@ fi
 # Every kind, always: --allow-secrets covers input paths a human checked, not what the judge may
 # have read outside the copy and quoted.
 # Every judge's reply (codex's too) is checked against the values of the logins it could read and
-# quote: devin's credentials and codex's auth.json (as at the start, as now, and as codex refreshed it
-# in its private CODEX_HOME). First: a reply that matches is never kept, not even beside the log.
+# quote: devin's credentials and codex's auth.json (as at the start, and as now: codex refreshes it in
+# place). First: a reply that matches is never kept, not even beside the log.
 # A login kept only in a keyring has no values here.
 login_values="$(vetdd_login_values)"
 if [ -n "$login_values" ]; then

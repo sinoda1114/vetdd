@@ -771,12 +771,14 @@ JSONC
   if grep -qx 'data\|cfg\|home\|prompt.txt\|tmp' "$D/seen.grandparent_ls"; then cat "$D/seen.grandparent_ls"; false; fi
 }
 
-@test "r2: a token devin refreshed (the link replaced by a file) is written back to the user's credentials" {
+@test "r13: a login file devin left in place of the link is never written back; a WARN (no value) says to check devin auth status" {
+  local before; before="$(cat "$HOME/.local/share/devin/credentials.toml")"
   echo credrefresh > "$D/mode"
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(head -n 1 "$HOME/.local/share/devin/credentials.toml")" = 'windsurf_api_key = "refreshed-token-0123456789"' ]
-  [ ! -L "$HOME/.local/share/devin/credentials.toml" ]
+  [ "$(cat "$HOME/.local/share/devin/credentials.toml")" = "$before" ]
+  [[ "$output" == *"WARN"*"devin auth status"* ]] || { echo "$output"; false; }
+  [[ "$output" != *refreshed-token* ]] || { echo "$output"; false; }
 }
 
 @test "r2: after a timeout, a child of devin that ignores TERM is killed too" {
@@ -1015,13 +1017,6 @@ JSONC
   for p in $after; do
     case "$before" in *" $p "*) ;; *) kill "$p" 2>/dev/null; echo "left: $p"; false ;; esac
   done
-}
-
-@test "r4: a refreshed token that adds a key (an expiry) is still written back" {
-  echo credrefreshextra > "$D/mode"
-  run judge
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  grep -q 'refreshed-token-0123456789' "$HOME/.local/share/devin/credentials.toml"
 }
 
 @test "r4: the fallback reason for a missing devin names no absolute path from VETDD_DEVIN_BIN" {
@@ -1605,22 +1600,26 @@ folds_long_s() {
   [ "$status" -eq 0 ] || { echo "BATS_TEST_TMPDIR is under a directory others can write: run the suite with npm test (tests/run-bats.sh). $output"; false; }
 }
 
-@test "r12: a plugin.json (any letter case) in devin's copy keeps devin from starting; codex judges" {
+@test "r12: a plugin.json (any letter case) in devin's copy stops the run (exit 3); no judge is chosen for it" {
   mkdir -p "$CAND/c1/artifact/.github/plugin"
   printf '{}\n' > "$CAND/c1/artifact/.github/plugin/Plugin.JSON"
   run judge
-  expect_fallback "plugin"
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *plugin* ]] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
   [ ! -e "$D/seen.args" ]
 }
 
-@test "r12: a .claude-plugin or .devin-plugin folder in devin's copy keeps devin from starting" {
+@test "r12: a .claude-plugin or .devin-plugin folder in devin's copy stops the run (exit 3)" {
   mkdir -p "$CAND/c1/artifact/.Devin-Plugin"
   run judge
-  expect_fallback "plugin"
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *plugin* ]] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
   [ ! -e "$D/seen.args" ]
 }
 
-@test "r12: other repository plugin names (marketplace.json, gemini-extension.json, .cursor-plugin) keep devin from starting" {
+@test "r12: other repository plugin names (marketplace.json, gemini-extension.json, .cursor-plugin) stop the run" {
   # .claude-plugin and .codex-plugin hold a model word: the blind check refuses them before devin.
   local n
   for n in plugins/Marketplace.json plugins/API_marketplace.json gemini-extension.json .gemini-extension-install.json .Cursor-Plugin/x; do
@@ -1628,7 +1627,8 @@ folds_long_s() {
     mkdir -p "$(dirname "$CAND/c1/artifact/extra/$n")"
     printf '{}\n' > "$CAND/c1/artifact/extra/$n"
     run judge
-    expect_fallback "plugin" || { echo "$n"; false; }
+    [ "$status" -eq 3 ] || { echo "$n: $output"; false; }
+    [ ! -e "$C/seen.args" ] || { echo "$n"; false; }
     [ ! -e "$D/seen.args" ] || { echo "$n"; false; }
   done
 }
@@ -1663,4 +1663,11 @@ folds_long_s() {
   local want
   want="$(jq -rn --arg a "$BATS_TEST_TMPDIR/l/devin" --arg b "$(cd "$dir" && pwd -P)/devin" '"(allow process-exec (literal \($a | tojson)) (literal \($b | tojson)))"')"
   [ "$(sed -n 4p "$BATS_TEST_TMPDIR/p.sb")" = "$want" ] || { cat "$BATS_TEST_TMPDIR/p.sb"; echo "$want"; false; }
+}
+
+@test "r13: a corrected verdict after a provisional one goes to the schema check even when it misses a key (exit 5)" {
+  { jq -c . "$D/reply.json"; echo "Correction:"; jq -c 'del(.labels) | .verdicts = []' "$D/reply.json"; } > "$D/agentmsg"
+  run judge
+  [ "$status" -eq 5 ] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
 }

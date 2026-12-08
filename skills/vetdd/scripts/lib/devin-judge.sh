@@ -197,46 +197,21 @@ d_cred_values() {
     print "$_\n" for sort @u;' "$@" 2>/dev/null
 }
 
-# d_cred_keys <credentials file>: the keys of its key = value lines, sorted.
-d_cred_keys() {
-  perl -ne 'print "$1\n" if /^\s*([A-Za-z0-9_.-]+)\s*=/' "$1" 2>/dev/null | sort
-}
-
-# vetdd_devin_keep_login: a token devin refreshed comes back as a file in place of the link (written
-# aside, then renamed): write it back to the user's credentials, or they keep the spent token. Only
-# when the user's file is as it was at the start, only a file that reads as a login (every key of the
-# user's, and a value to check), and atomically (a private file beside the link's target, renamed
-# over it).
-vetdd_devin_keep_login() {
-  local l="${d_root:-}/data/devin/credentials.toml" t="${d_cred:-}" n=0 x tmpd=""
-  # Only while this run's private tree is there ($dpriv set): once it is removed, the same path may
-  # hold what someone else put there (a shared /tmp).
-  [ -n "${dpriv:-}" ] && [ -n "${d_root:-}" ] && [ -f "$l" ] && [ ! -L "$l" ] && [ -s "$l" ] || return 0
-  # A login keeps every key of the user's file; a refresh may add one (an expiry).
-  if [ -z "$(d_cred_values "$l")" ] || [ -n "$(comm -23 <(d_cred_keys "$t") <(d_cred_keys "$l"))" ]; then
-    printf 'judge.sh: devin left something in place of its login that does not read as one; your credentials were kept\n' >&2
-    return 0
-  fi
-  # The same server(s) as the user's login: a file naming another is another account's login.
-  if [ "$(d_cred_values --urls "$l")" != "$(d_cred_values --urls "$t")" ]; then
-    printf 'judge.sh: devin left a login for another server in place of its login; your credentials were kept\n' >&2
-    return 0
-  fi
-  [ "$(vetdd_sha256 "$t" 2>/dev/null)" = "${d_cred_sum:-}" ] \
-    || { printf 'judge.sh: devin refreshed its login during the judge run, but your credentials changed meanwhile, so yours were kept\n' >&2; return 0; }
-  while [ -L "$t" ] && [ "$n" -lt 20 ]; do
-    x="$(readlink "$t")"; case "$x" in /*) t="$x" ;; *) t="${t%/*}/$x" ;; esac; n=$((n + 1))
-  done
-  { tmpd="$(mktemp -d "$t.XXXXXX")" && (umask 077 && cp "$l" "$tmpd/c") && mv -f "$tmpd/c" "$t"; } \
-    || printf 'judge.sh: devin refreshed its login during the judge run; it could not be written back. If devin then says you are logged out, run `devin auth login`\n' >&2
-  [ -z "$tmpd" ] || rm -rf "$tmpd"
+# vetdd_devin_login_note: devin's login is a long-lived API key, never written back. When devin left a
+# file in place of the link that differs from the user's login at the start, say so (no value): the
+# user checks `devin auth status`. Only while this run's private tree is there ($dpriv set).
+vetdd_devin_login_note() {
+  local l="${d_root:-}/data/devin/credentials.toml"
+  [ -n "${dpriv:-}" ] && [ -n "${d_root:-}" ] && [ -f "$l" ] && [ ! -L "$l" ] || return 0
+  [ "$(vetdd_sha256 "$l" 2>/dev/null)" != "${d_cred_sum:-}" ] || return 0
+  printf 'judge.sh: WARN: devin replaced its login file during the judge run; it was not written back to yours. Check `devin auth status`, and run `devin auth login` if it says you are logged out\n' >&2
 }
 
 # vetdd_devin_remove: stop devin, write a refreshed login back, and remove devin's private trees (its
 # copy is read-only: write back first), and give the judge input its write bit back.
 vetdd_devin_remove() {
   vetdd_devin_stop
-  vetdd_devin_keep_login
+  vetdd_devin_login_note
   if [ -n "${dws:-}" ]; then chmod -R u+w "$dws" 2>/dev/null; rm -rf "$dws"; dws=""; fi
   if [ -n "${dpriv:-}" ]; then chmod -R u+w "$dpriv" 2>/dev/null; rm -rf "$dpriv"; dpriv=""; fi
   d_root=""
@@ -546,8 +521,9 @@ $(d_cred_values "$d_cred")"
       -o -iname gemini-extension.json -o -iname .gemini-extension-install.json \
       -o \( -type d \( -iname .devin-plugin -o -iname .claude-plugin -o -iname .cursor-plugin -o -iname .codex-plugin \) \) \) \
       -print 2>/dev/null | head -n 1)" ]; then
-    fallback_reason="devin's copy holds a repository plugin (plugin.json, marketplace.json, api_marketplace.json, gemini-extension.json, .gemini-extension-install.json, or a .devin-plugin, .claude-plugin, .cursor-plugin, or .codex-plugin folder, in some letter case) whose hooks and MCP servers devin would load, so devin is not used"
-    return 1
+    # A stop, not a fallback, as for a .devin in the copy: a candidate's file names must not choose
+    # the judge. The caller chooses (a codex model with --model, or a copy without it).
+    die "devin's copy holds a repository plugin (plugin.json, marketplace.json, api_marketplace.json, gemini-extension.json, .gemini-extension-install.json, or a .devin-plugin, .claude-plugin, .cursor-plugin, or .codex-plugin folder, in some letter case) whose hooks and MCP servers devin would load; a candidate's files must not choose the judge, so the run is stopped (judge it with a codex model named in --model, or without that file)" 3
   fi
   d_why="$(d_refuse_workspace)"
   [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }

@@ -122,6 +122,14 @@ san() { "$SCRIPTS/sanitize-candidates.sh" "$@"; }
   if grep -qi 'swe-2' "$DEST/c1/artifact/NOTES.md"; then cat "$DEST/c1/artifact/NOTES.md"; false; fi
 }
 
+@test "r13: an issue key such as SWE-1234 or SWE-42-fix-login is kept; a SWE model id is still redacted" {
+  printf 'fixes SWE-1234 and SWE-42-fix-login; judged by swe-2-1-high and swe-1-5\n' > "$SRC/NOTES.md"
+  san --src "$SRC" --label c1 --dest "$DEST"
+  grep -q 'SWE-1234' "$DEST/c1/artifact/NOTES.md" || { cat "$DEST/c1/artifact/NOTES.md"; false; }
+  grep -q 'SWE-42-fix-login' "$DEST/c1/artifact/NOTES.md" || { cat "$DEST/c1/artifact/NOTES.md"; false; }
+  if grep -qi -e 'swe-2' -e 'swe-1-5' "$DEST/c1/artifact/NOTES.md"; then cat "$DEST/c1/artifact/NOTES.md"; false; fi
+}
+
 @test "an invalid label or a missing source is a usage error (exit 2)" {
   run san --src "$SRC" --label ../x --dest "$DEST"
   [ "$status" -eq 2 ]

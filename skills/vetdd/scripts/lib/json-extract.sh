@@ -29,6 +29,10 @@ vetdd_last_json_object() {
     # $broken: where the last "{" span that did not parse ends. An object inside it (conditions_check
     # in a verdict with a stray comma) is part of that broken object, not a reply of its own.
     my $broken = -1;
+    # $partial: the last object after the last keyed one that has some of the keys but not all (a
+    # corrected verdict missing labels): it is the answer, for the schema check to refuse, never the
+    # provisional verdict before it.
+    my $partial;
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }
@@ -49,14 +53,19 @@ vetdd_last_json_object() {
       $decoded += length $span; exit 1 if $decoded > 8 * (1 << 20);
       my $v = eval { $json->decode($span) };
       if (defined $v) {
-        if (ref $v eq "HASH") { $best = $span if $i > $broken; $keyed = $span if !grep { !exists $v->{$_} } @keys }
+        if (ref $v eq "HASH") {
+          $best = $span if $i > $broken;
+          my $have = grep { exists $v->{$_} } @keys;
+          if (@keys && $have == @keys) { $keyed = $span; $partial = undef }
+          elsif ($have && $i > $broken) { $partial = $span }
+        }
         $i = $j + 1; next }
       $broken = $j if $c eq "{" && $j > $broken;
       $i++;
     }
     # The keys only rank the candidates: an object missing one (a verdict without labels) is still
     # the answer when none has them all, for the schema check to refuse.
-    $best = $keyed if @keys && defined $keyed;
+    $best = defined $partial ? $partial : $keyed if @keys && defined $keyed;
     defined $best or exit 1;
     print $best, "\n";' < "$1"
 }

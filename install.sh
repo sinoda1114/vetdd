@@ -62,7 +62,7 @@ done
   || die "missing required tools:$missing (macOS: brew install$missing; Debian/Ubuntu: apt-get install$missing, node from nodejs.org)"
 
 # The separate judge (judge.sh) runs on devin (SWE-2.1, since 2026-12-07) and falls back to codex with a
-# file login it can lend to a private CODEX_HOME. devin's login is not checked here: `devin auth status`
+# file login (judge.sh runs codex with the file store). devin's login is not checked here: `devin auth status`
 # can reach the network, and judge.sh checks it in the judge's own environment.
 if ! command -v devin >/dev/null 2>&1; then
   say "WARNING: devin not found: the separate judge falls back to codex (below). Install Devin CLI and run \`devin auth login\` to judge with SWE-2.1"
