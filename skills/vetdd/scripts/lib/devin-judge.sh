@@ -426,14 +426,18 @@ d_refuse_workspace() {
   # repository to git on a file system that ignores case: devin's own git could read its config.
   dir="$(dirname "$d_ws")"
   while :; do
-    for e in "$dir"/.* "$dir"/.[!.]*; do
-      [ -e "$e" ] || [ -L "$e" ] || continue
-      n="$(printf '%s' "${e##*/}" | tr 'A-Z' 'a-z')"
-      case "$n" in .devin|.cognition|.windsurf|.agents)
-        printf "a directory above devin's copy holds %s, a project setting devin would read (hooks could run), so devin does not start there" "$n"
-        return 0 ;;
-      esac
-    done
+    # A directory others can write (group or others, sticky or not, as /tmp) lets them put a
+    # setting there between a check and devin reading it: devin does not start below one.
+    if [ -n "$(find "$dir" -maxdepth 0 \( -perm -g+w -o -perm -o+w \) -print 2>/dev/null)" ]; then
+      printf "a directory above devin's copy can be written by other users (group or others), who could put a setting devin reads there, so devin does not start there; set TMPDIR to a directory only you can write"
+      return 0
+    fi
+    # One listing per directory (a TMPDIR may hold a thousand entries); ls -A lists dangling links too.
+    n="$(ls -A "$dir" 2>/dev/null | LC_ALL=C tr 'A-Z' 'a-z' | grep -xE '[.](devin|cognition|windsurf|agents)' | head -n 1)"
+    if [ -n "$n" ]; then
+      printf "a directory above devin's copy holds %s, a project setting devin would read (hooks could run), so devin does not start there" "$n"
+      return 0
+    fi
     n="$(printf '%s\0' "$dir" | d_fs_names .devin .cognition .windsurf .agents)"
     case "$n" in .devin|.cognition|.windsurf|.agents)
       printf "a directory above devin's copy holds a name the file system opens as %s, a project setting devin would read (hooks could run), so devin does not start there" "$n"
@@ -442,6 +446,13 @@ d_refuse_workspace() {
     [ "$dir" != / ] || break
     dir="$(dirname "$dir")"
   done
+}
+
+# d_recheck: d_refuse_workspace again right before a devin call (a setting may have appeared since
+# the last one); set fallback_reason and return 1 when it refuses.
+d_recheck() {
+  d_why="$(d_refuse_workspace)"
+  [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }
 }
 
 # d_check_work: stop the run (exit 3) when the codex fallback's input ($work) changed since its
@@ -534,6 +545,7 @@ $(d_cred_values "$d_cred")"
   # the reason (which reaches <out>.meta.json): it goes to the log only when it holds nothing secret.
   # auth status and --version run in devin's private home, not in the copy.
   d_rc=0; d_cwd="$d_root/home"
+  d_recheck || return 1
   d_run_limited 60 "$d_root/auth.out" "$d_root/auth.err" auth status || d_rc=$?
   d_check_work
   if [ -e "$d_root/timed-out" ]; then
@@ -548,6 +560,7 @@ $(d_cred_values "$d_cred")"
   # A plugin the organisation requires is loaded whatever read_config_from says, and its hooks are
   # not stopped by the tool permissions: devin judges only when it lists none, asked in the same
   # private environment the judge runs in.
+  d_recheck || return 1
   d_rc=0
   # --process-model in-process: the list of the side the judge runs on (without it, the daemon's).
   d_run_limited 30 "$d_root/plugins.out" "$d_root/plugins.err" plugins list --process-model in-process || d_rc=$?
@@ -562,6 +575,7 @@ $(d_cred_values "$d_cred")"
     return 1
   fi
   # The version that ran, for the record (Devin updates itself; the deny list was measured on 3000.16).
+  d_recheck || return 1
   d_run_limited 20 "$d_root/version.out" "$d_root/version.err" --version || true
   d_cwd=""
   d_check_work
@@ -571,8 +585,7 @@ $(d_cred_values "$d_cred")"
   printf '%s' "$devin_version" | grep -Eqx 'devin [0-9][0-9.]*( \([0-9A-Za-z._-]+\))?' || devin_version=""
   # The directories above the copy again, right before the judge run: a shared TMPDIR could have
   # gained a .devin since the first check.
-  d_why="$(d_refuse_workspace)"
-  [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }
+  d_recheck || return 1
   printf '=== devin judge (%s) ===\n' "$model" >> "$log"
   d_rc=0
   d_run_limited "$devin_timeout" "$d_root/out.txt" "$d_root/err.txt" --model "$model" --sandbox \
@@ -625,6 +638,14 @@ $(d_cred_values "$d_cred")"
     || { fallback_reason="devin's export could not be read for its final answer"; return 1; }
   [ "$(wc -c < "$d_root/answer.txt" | tr -d ' ')" -le "$d_out_cap" ] \
     || { fallback_reason="devin's final answer is too large (over $d_out_cap bytes), so no verdict is read from it"; return 1; }
+  # devin's whole final answer is checked for login values first, the verdict or not: an answer that
+  # quotes them stops the run even when it holds no verdict to keep.
+  d_rc=0; d_has_cred "$d_root/answer.txt" || d_rc=$?
+  if [ "$d_rc" -eq 0 ]; then
+    die "the judge's final answer quotes devin's own credentials; nothing of it was written to $out or kept" 8
+  elif [ "$d_rc" -ne 1 ]; then
+    die "the judge's final answer could not be checked against devin's credentials; nothing of it was written to $out or kept" 8
+  fi
   VETDD_JSON_KEYS="eval_id run_id rubric_version labels" vetdd_last_json_object "$d_root/answer.txt" > "$work/reply.json" \
     || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's final answer (the last agent step of its export)"; return 1; }
   # A match exits 8 rather than falling back, whatever the value (a non-secret one such as an e-mail

@@ -547,9 +547,7 @@ if [ "$engine" = devin ]; then
     # fallback judges afresh, never next to the failed judge's scores.
     vetdd_devin_remove
     if [ "$judge_fallback" = none ]; then
-      printf 'judge.sh: the Devin judge (%s) could not deliver (%s), and VETDD_JUDGE_FALLBACK=none keeps the judge input from going to codex; the run is blocked\n' \
-        "$model" "$(printf '%s' "$fallback_reason" | vetdd_printable)" >&2
-      exit 3
+      die "the Devin judge ($model) could not deliver ($(printf '%s' "$fallback_reason" | vetdd_printable)), and VETDD_JUDGE_FALLBACK=none keeps the judge input from going to codex; the run is blocked" 3
     fi
     # lib/devin-judge.sh set fallback_reason; die names it too if codex fails as well.
     fallback_from="$model"; model="$fallback_model"; engine=codex
@@ -581,6 +579,8 @@ if [ "$engine" = codex ]; then
     else printf "judge.sh: codex's output was held back from the log and the terminal (it holds text shaped like a secret)\n" >&2; fi
     die "codex exec failed (exit $rc); full output in $log. codex runs with an allowlisted environment (PATH, locale, proxy, SSL_CERT_FILE, CODEX_CA_CERTIFICATE): if it needs another variable of yours, name it in VETDD_JUDGE_KEEP_ENV" 6
   fi
+  # A codex that exits 0 but writes no reply is a failed judge, not a reply to check for logins.
+  [ -s "$work/reply.json" ] || die "codex exited 0 but wrote no reply; full output in $log" 6
   codex_judging=""
 fi
 
@@ -600,14 +600,40 @@ if [ -n "$login_values" ]; then
     || die "the judge's reply quotes a value of a login (devin's credentials or codex's auth.json), or could not be checked against them; it was not written to $out, and nothing of it was kept" 8
 fi
 
+# hold_reply <file>: write the reply to <file> (owner only) with every string value that holds a
+# secret shape or an encoded run replaced by "[held: N characters]"; when the result still holds one
+# (a key, a number), only why and how long: the reply is never kept whole.
+hold_reply() {
+  local paths p v hit idx='[]' i=0
+  paths="$(jq -c '[paths(strings)] | .[]' "$work/reply.json")" || die "cannot read the reply to hold it" 1
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    jq -j --argjson p "$p" 'getpath($p)' "$work/reply.json" > "$work/held.value" || die "cannot read the reply to hold it" 1
+    hit="$(vetdd_find_secrets judge-reply < "$work/held.value")" || hit=x
+    [ -n "$hit" ] || hit="$(vetdd_encoded_runs "$work/held.value" "$jdir" "$work/prompt.txt")" || hit=x
+    [ -z "$hit" ] || idx="$(jq -c --argjson i "$i" '. + [$i]' <<< "$idx")"
+    i=$((i + 1))
+  done <<< "$paths"
+  rm -f "$work/held.value"
+  ( umask 077 && rm -f "$1" && jq --argjson idx "$idx" '. as $r | reduce ([paths(strings)] | to_entries[]
+      | select(.key as $k | $idx | index($k))) as $e ($r; setpath($e.value; "[held: \(getpath($e.value) | length) characters]"))' \
+      "$work/reply.json" > "$1" ) || die "cannot keep the reply at $1" 1
+  if [ -n "$(vetdd_find_secrets judge-reply < "$1")" ] || [ -n "$(vetdd_encoded_runs "$1" "$jdir" "$work/prompt.txt")" ]; then
+    ( umask 077 && jq -n --arg b "$(wc -c < "$work/reply.json" | tr -d ' ')" \
+      '{held: "the reply holds text shaped like a secret outside its strings; it is not kept", bytes: ($b | tonumber)}' > "$1" ) \
+      || die "cannot keep the reply at $1" 1
+  fi
+}
+
 reply_hits="$(vetdd_find_secrets judge-reply < "$work/reply.json")" \
   || die "the secret check on the judge's reply failed; nothing was written to $out" 1
 if [ -n "$reply_hits" ]; then
   printf '%s\n' "$reply_hits" | vetdd_printable >&2
-  # Keep the reply beside the log (gitignored, outside the run directory) so a human can read it.
+  # Keep the reply beside the log (gitignored, outside the run directory) so a human can read it,
+  # with each string that holds what was found replaced by its length.
   held="${final_log%.log}.reply.json"
-  ( umask 077 && rm -f "$held" && cp "$work/reply.json" "$held" ) || die "cannot keep the reply at $held" 1
-  die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held) locally: if the hit only quotes test data you allowed, copy the reply to $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version; otherwise treat the run as blocked" 8
+  hold_reply "$held"
+  die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held a hit replaced by its length) locally: if the hit only quotes test data you allowed, put that text back in a copy of the reply at $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version; otherwise treat the run as blocked" 8
 fi
 
 # A long run of base64 letters (upper case, lower case, and digits together) is how a secret the
@@ -620,8 +646,8 @@ enc_hits="$(vetdd_encoded_runs "$work/reply.json" "$jdir" "$work/prompt.txt")" |
 if [ -n "$enc_hits" ]; then
   printf '%s\n' "$enc_hits" >&2
   held="${final_log%.log}.reply.json"
-  ( umask 077 && rm -f "$held" && cp "$work/reply.json" "$held" ) || die "cannot keep the reply at $held" 1
-  die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out, and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held) locally; if the run is harmless, copy the reply to $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version" 8
+  hold_reply "$held"
+  die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out, and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held the run replaced by its length) locally; if the run is harmless, put it back in a copy of the reply at $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version" 8
 fi
 
 cp "$work/reply.json" "$out" || die "cannot write $out" 1

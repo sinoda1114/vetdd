@@ -561,6 +561,9 @@ write_reply_with_token() {
   # M1: the reply is kept beside the log (gitignored, outside the run directory) for that reading.
   [ -s "${LOG%.log}.reply.json" ]
   [[ "$output" == *"${LOG%.log}.reply.json"* ]]
+  # r11: the held reply keeps the verdict, with the secret-shaped string replaced by its length.
+  if grep -q 'ghp_' "${LOG%.log}.reply.json"; then cat "${LOG%.log}.reply.json"; false; fi
+  jq -e '.labels' "${LOG%.log}.reply.json" > /dev/null
   [[ "$output" == *"check-verdict.sh"* ]]
   [[ "$output" != *"ghp_"* ]]
   [ ! -e "$OUT" ]

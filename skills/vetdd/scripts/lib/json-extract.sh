@@ -48,7 +48,9 @@ vetdd_last_json_object() {
         $i = $j + 1; next }
       $i++;
     }
-    $best = $keyed if @keys && defined $keyed;
+    # With keys given, only an object that has them all is the answer: in a broken verdict, a
+    # nested object (conditions_check) still parses, and it is no verdict.
+    if (@keys) { defined $keyed or exit 1; $best = $keyed }
     defined $best or exit 1;
     print $best, "\n";' < "$1"
 }

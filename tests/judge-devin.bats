@@ -48,6 +48,7 @@ setup() {
 d="$(cd "$(dirname "$0")" && pwd)"
 mode="$(cat "$d/mode" 2>/dev/null || echo ok)"
 if [ "$1" = --version ]; then
+  : > "$d/seen.version"
   if [ -f "$d/version" ]; then cat "$d/version"; else echo "devin 3000.16.16 (fake)"; fi
   exit 0
 fi
@@ -55,6 +56,7 @@ if [ "$1" = plugins ] && [ "${2:-}" = list ]; then
   # The plugin list (a required plugin of the organisation loads whatever read_config_from says):
   # the file plugins beside the fake overrides the output, plugins_rc the exit code.
   env > "$d/seen.plugins_env"
+  [ ! -f "$d/plugins_mkdir" ] || mkdir -p "$(cat "$d/plugins_mkdir")"
   pwd > "$d/seen.plugins_pwd"
   # Only the in-process side (where the judge runs) answers no plugins; the daemon side lists one.
   if [ -f "$d/plugins" ]; then cat "$d/plugins"
@@ -274,6 +276,7 @@ printf '%s\n' "$@" > "$d/seen.args"
 cat > /dev/null
 [ ! -f "$d/say" ] || printf 'codex says: %s\n' "$(cat "$d/say")"
 [ "$(cat "$d/mode" 2>/dev/null)" != fail ] || { echo "fake codex: simulated failure" >&2; exit 1; }
+[ "$(cat "$d/mode" 2>/dev/null)" != noreply ] || exit 0
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
 if [ -f "$d/refresh" ]; then
@@ -1443,4 +1446,71 @@ folds_long_s() {
   local p
   p="$(printf '%s\n' "$output" | sed -n 's/^judge.sh: the judge log of this attempt is at //p' | head -n 1)"
   [ -n "$p" ] && [ -f "$p" ] || { echo "$output"; false; }
+}
+
+@test "r11: a broken verdict object is no verdict: its nested conditions_check is not taken; codex judges" {
+  jq -c . "$D/reply.json" | sed 's/}$/,}/' > "$D/agentmsg"
+  run judge
+  expect_fallback "no JSON object"
+}
+
+@test "r11: a codex that exits 0 without writing a reply is reported as such, not as a quoted login" {
+  echo noreply > "$C/mode"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 6 ] || { echo "$output"; false; }
+  [[ "$output" == *"wrote no reply"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"quotes a value of a login"* ]] || { echo "$output"; false; }
+}
+
+@test "r11: VETDD_JUDGE_FALLBACK=none: a blocked run names where its attempt log is (exit 3)" {
+  echo fail > "$D/mode"
+  VETDD_JUDGE_FALLBACK=none run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  local p
+  p="$(printf '%s\n' "$output" | sed -n 's/^judge.sh: the judge log of this attempt is at //p' | head -n 1)"
+  [ -n "$p" ] && [ -f "$p" ] || { echo "$output"; false; }
+}
+
+@test "r11: a reply held for an encoded run is kept with that string replaced by its length, never whole" {
+  printf '%s' 'dGhpcyBpcyBhIHNlY3JldCB0b2tlbiB2YWx1ZSAwMTIzNDU2Nzg5QUJDREVGRw==' > "$D/leak"
+  echo encoded > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  local held="${LOG%.log}.reply.json"
+  [ -s "$held" ]
+  if grep -q 'dGhpcyBpcyBhIHNlY3JldCB0b2tlbiB2YWx1ZSAwMTIzNDU2Nzg5QUJDREVGRw' "$held"; then cat "$held"; false; fi
+  grep -q 'held:' "$held" || { cat "$held"; false; }
+  jq -e '.labels' "$held" > /dev/null
+}
+
+@test "r11: a TMPDIR that others can write (sticky, as /tmp) keeps devin from starting" {
+  export TMPDIR="$BATS_TEST_TMPDIR/shared"
+  mkdir -p "$TMPDIR" && chmod 1777 "$TMPDIR"
+  run judge
+  expect_fallback "other users"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r11: a group-writable directory above the copy keeps devin from starting" {
+  export TMPDIR="$BATS_TEST_TMPDIR/grp/t"
+  mkdir -p "$TMPDIR" && chmod 775 "$BATS_TEST_TMPDIR/grp"
+  run judge
+  expect_fallback "other users"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r11: a .devin that appears above the copy during the plugin list keeps the next devin call from starting" {
+  export TMPDIR="$BATS_TEST_TMPDIR/tmpp"
+  mkdir -p "$TMPDIR"
+  printf '%s\n' "$TMPDIR/.devin" > "$D/plugins_mkdir"
+  run judge
+  expect_fallback ".devin"
+  [ ! -e "$D/seen.version" ]
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r11: the default TMPDIR (private to the user) still lets devin judge" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
 }
