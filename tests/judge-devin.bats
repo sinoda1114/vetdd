@@ -279,6 +279,8 @@ exec "$@"
 FAKE
   chmod +x "$SBX/sandbox-exec"
   export VETDD_SANDBOX_EXEC="$SBX/sandbox-exec"
+  # judge.sh takes VETDD_SANDBOX_EXEC only under VETDD_TEST=1.
+  export VETDD_TEST=1
 
   C="$BATS_TEST_TMPDIR/fakecodex"
   mkdir -p "$C"
@@ -1670,4 +1672,31 @@ folds_long_s() {
   run judge
   [ "$status" -eq 5 ] || { echo "$output"; false; }
   [ ! -e "$C/seen.args" ]
+}
+
+@test "r15: a corrected verdict after a provisional one that does not parse (a trailing comma) is no answer: the provisional one is not kept" {
+  { jq -c . "$D/reply.json"; echo "Correction:"; jq -c '.winner = "none"' "$D/reply.json" | sed 's/}$/,}/'; } > "$D/agentmsg"
+  run judge
+  expect_fallback "no JSON object"
+}
+
+@test "r15: without VETDD_TEST, VETDD_SANDBOX_EXEC is not used; devin runs under the system's sandbox-exec or not at all" {
+  VETDD_TEST= run judge
+  [ ! -e "$SBX/seen.sb" ] || { echo "the fake sandbox-exec was used: $output"; false; }
+}
+
+@test "r15: tests/run-bats.sh takes the caller's TMPDIR when it passes the ancestor check" {
+  local t="$BATS_TEST_TMPDIR/mine"
+  mkdir -m 700 "$t"
+  TMPDIR="$t" VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "$(cd "$t" && pwd -P)" ] || { echo "$output"; false; }
+}
+
+@test "r15: tests/run-bats.sh passes over a caller's TMPDIR that others can write (a shared /tmp)" {
+  local t="$BATS_TEST_TMPDIR/shared"
+  mkdir "$t" && chmod 1777 "$t"
+  TMPDIR="$t" VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" != "$(cd "$t" && pwd -P)" ] || { echo "$output"; false; }
 }

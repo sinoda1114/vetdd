@@ -33,6 +33,9 @@ vetdd_last_json_object() {
     # corrected verdict missing labels): it is the answer, for the schema check to refuse, never the
     # provisional verdict before it.
     my $partial;
+    # $badlate: a "{" span after the last keyed object that does not parse but names a key (a
+    # corrected verdict with a trailing comma): the provisional verdict before it is no answer.
+    my $badlate = 0;
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }
@@ -56,15 +59,17 @@ vetdd_last_json_object() {
         if (ref $v eq "HASH") {
           $best = $span if $i > $broken;
           my $have = grep { exists $v->{$_} } @keys;
-          if (@keys && $have == @keys) { $keyed = $span; $partial = undef }
+          if (@keys && $have == @keys) { $keyed = $span; $partial = undef; $badlate = 0 }
           elsif ($have && $i > $broken) { $partial = $span }
         }
         $i = $j + 1; next }
       $broken = $j if $c eq "{" && $j > $broken;
+      $badlate = 1 if $c eq "{" && defined $keyed && grep { $span =~ /"\Q$_\E"\s*:/ } @keys;
       $i++;
     }
     # The keys only rank the candidates: an object missing one (a verdict without labels) is still
     # the answer when none has them all, for the schema check to refuse.
+    exit 1 if $badlate;
     $best = defined $partial ? $partial : $keyed if @keys && defined $keyed;
     defined $best or exit 1;
     print $best, "\n";' < "$1"

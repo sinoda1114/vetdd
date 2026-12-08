@@ -6,8 +6,9 @@ VETDD_FORBIDDEN_WORDS="eval test judge experiment rubric score compare benchmark
 # Model and vendor names; a word ending in "-" is a prefix, redacted with the whole name after it
 # (gpt-6.2-sol). swe- names Cognition's SWE models (the default judge, swe-2-1-high, since 2026-12-07),
 # so no part of the name (-1-high) is left to tell the version or the setting. swe- matches only
-# in a model id's shape (swe_id below): SWE-bench, a product name, and SWE-1234 or SWE-42-fix-login,
-# issue keys, are left as written.
+# in a model id's shape (swe_id below, dotted too: SWE-2.1; before a file extension too:
+# swe-2-1-high.log): SWE-bench, a product name, and SWE-1234 or SWE-42-fix-login, issue keys, are left
+# as written.
 VETDD_MODEL_WORDS="claude opus sonnet haiku fable codex gpt- grok anthropic openai swe-"
 # Words that reveal a candidate's origin or the expected outcome to the judge (principle 6).
 # The judge knows it is judging, so the evaluation words above are not hidden from it.
@@ -41,15 +42,18 @@ vetdd_word_file() (
 # Plain POSIX awk: fixed-length substrings, no {n} intervals.
 VETDD_AWK_LEAD='
     # swe_id(s, p): 1 when the name that starts at p of s (lower-cased) is a SWE model id: swe-, one
-    # or two digits, more "-" and one or two digits, and an optional setting (swe-1, swe-1-5,
-    # swe-2-1-high), up to a character that is no letter, digit, "_", ".", or "-" (a trailing "."
-    # ends a sentence).
-    function swe_id(s, p,   n, t) {
+    # or two digits, more "-" or "." and one or two digits, and an optional setting (swe-1, swe-1.5,
+    # swe-2.1, swe-2-1-high), followed by nothing, or by a file extension (swe-2-1-high.log). The name
+    # runs to a character that is no letter, digit, "_", ".", or "-"; a trailing "." ends a sentence.
+    # SWE-bench and issue keys (SWE-1234, SWE-42-fix-login) are no model id.
+    function swe_id(s, p,   n, t, r) {
       n = p
       while (substr(s, n, 1) ~ /[a-z0-9_.-]/) n++
       t = substr(s, p, n - p)
       sub(/[.]+$/, "", t)
-      return (t ~ /^swe-[0-9][0-9]?(-[0-9][0-9]?)*(-(lite|mini|low|medium|high|xhigh|max|fast))?$/)
+      if (!match(t, /^swe-[0-9][0-9]?([.-][0-9][0-9]?)*(-(lite|mini|low|medium|high|xhigh|max|fast))?/)) return 0
+      r = substr(t, RLENGTH + 1)
+      return (r == "" || r ~ /^[.][a-z][a-z0-9]*([.][a-z0-9]+)*$/)
     }
   function lead(s, p,   b, q) {
     if (p <= 1) return 1

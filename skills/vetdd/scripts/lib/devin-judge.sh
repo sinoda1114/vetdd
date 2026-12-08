@@ -475,9 +475,14 @@ vetdd_devin_judge() {
   d_bin="${VETDD_DEVIN_BIN:-devin}"
   d_path="$(vetdd_abs_exe "$d_bin")" \
     || { fallback_reason="devin CLI not found as an executable file ($(printf '%s' "${d_bin##*/}" | vetdd_printable)); install it and run \`devin auth login\`, or set VETDD_DEVIN_BIN"; return 1; }
-  d_perl="$(vetdd_abs_exe perl)" || { fallback_reason="perl not found (judge.sh starts devin in a process group of its own with it)"; return 1; }
-  # VETDD_SANDBOX_EXEC overrides it (tests use a fake: Linux has no sandbox-exec).
-  d_sbx="$(vetdd_abs_exe "${VETDD_SANDBOX_EXEC:-sandbox-exec}")" \
+  # On macOS, the system's perl and sandbox-exec at their fixed paths (a PATH of the caller's does
+  # not choose them). VETDD_SANDBOX_EXEC overrides sandbox-exec only under VETDD_TEST=1 (the tests use
+  # a fake: Linux has no sandbox-exec).
+  local d_perl_name=perl d_sbx_name=sandbox-exec
+  [ "$(uname -s)" != Darwin ] || { d_perl_name=/usr/bin/perl; d_sbx_name=/usr/bin/sandbox-exec; }
+  [ "${VETDD_TEST:-}" != 1 ] || [ -z "${VETDD_SANDBOX_EXEC:-}" ] || d_sbx_name="$VETDD_SANDBOX_EXEC"
+  d_perl="$(vetdd_abs_exe "$d_perl_name")" || { fallback_reason="perl not found (judge.sh starts devin in a process group of its own with it)"; return 1; }
+  d_sbx="$(vetdd_abs_exe "$d_sbx_name")" \
     || { fallback_reason="sandbox-exec not found (macOS has it), so devin could start programs other than itself (hooks, MCP servers, plugins); devin is not used"; return 1; }
   [ -n "${HOME:-}" ] || { fallback_reason="HOME is not set, so devin's config and login cannot be found"; return 1; }
   d_cred="$(vetdd_abs_dir "${XDG_DATA_HOME:-$HOME/.local/share}/devin/credentials.toml")"

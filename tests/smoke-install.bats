@@ -55,6 +55,7 @@ FAKE
   printf '#!/bin/sh\nshift 2\nexec "$@"\n' > "$BATS_TEST_TMPDIR/fake/sandbox-exec"
   chmod +x "$BATS_TEST_TMPDIR/fake/sandbox-exec"
   export VETDD_SANDBOX_EXEC="$BATS_TEST_TMPDIR/fake/sandbox-exec"
+  export VETDD_TEST=1
   mkdir -p "$HOME/.local/share/devin" && printf 'windsurf_api_key = "test-key-0123456789abcdefghij"\n' > "$HOME/.local/share/devin/credentials.toml"
 }
 

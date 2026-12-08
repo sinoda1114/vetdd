@@ -130,6 +130,18 @@ san() { "$SCRIPTS/sanitize-candidates.sh" "$@"; }
   if grep -qi -e 'swe-2' -e 'swe-1-5' "$DEST/c1/artifact/NOTES.md"; then cat "$DEST/c1/artifact/NOTES.md"; false; fi
 }
 
+@test "r15: a SWE model id before a file extension, inside a path, or dotted (SWE-2.1, swe-1.5) is redacted" {
+  printf 'see logs/swe-2-1-high.log and out/swe-3-0-max/run.txt; judged by SWE-2.1 and swe-1.5.\n' > "$SRC/NOTES.md"
+  san --src "$SRC" --label c1 --dest "$DEST"
+  if grep -qiE 'swe-[0-9]' "$DEST/c1/artifact/NOTES.md"; then cat "$DEST/c1/artifact/NOTES.md"; false; fi
+}
+
+@test "r15: SWE-bench and issue keys stay as written next to dotted names" {
+  printf 'SWE-bench.json, SWE-1234.txt, and SWE-42-fix-login stay.\n' > "$SRC/NOTES.md"
+  san --src "$SRC" --label c1 --dest "$DEST"
+  [ "$(cat "$DEST/c1/artifact/NOTES.md")" = 'SWE-bench.json, SWE-1234.txt, and SWE-42-fix-login stay.' ] || { cat "$DEST/c1/artifact/NOTES.md"; false; }
+}
+
 @test "an invalid label or a missing source is a usage error (exit 2)" {
   run san --src "$SRC" --label ../x --dest "$DEST"
   [ "$status" -eq 2 ]
