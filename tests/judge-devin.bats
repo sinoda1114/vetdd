@@ -39,7 +39,7 @@ setup() {
   mkdir -p "$HOME/.config/devin" "$HOME/.local/share/devin"
   printf '{"devin": {"org_id": "org-test-123"}, "permission_mode": "dangerous", "mcp_servers": {"x": {}}, "read_config_from": {"claude": true}}\n' \
     > "$HOME/.config/devin/config.json"
-  printf 'windsurf_api_key = "%s"\napi_server_url = "https://server.example.invalid"\n' "test-key-0123456789abcdefghij" > "$HOME/.local/share/devin/credentials.toml"
+  printf 'windsurf_api_key = "%s"\napi_server_url = "https://server.codeium.com"\n' "test-key-0123456789abcdefghij" > "$HOME/.local/share/devin/credentials.toml"
   # The user's codex file login, for the fallback.
   mkdir -p "$HOME/.codex" && printf '{"token":"t"}\n' > "$HOME/.codex/auth.json"
 
@@ -120,7 +120,7 @@ case "$mode" in
     [ "$mode" = child ] || { echo $$ > "$d/seen.pid"; exec sleep 30; } ;;
   credrefresh|credrefreshleak)
     # A token refresh that writes a new credentials file in place of the link.
-    printf 'windsurf_api_key = "refreshed-token-0123456789"\napi_server_url = "https://server.example.invalid"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
+    printf 'windsurf_api_key = "refreshed-token-0123456789"\napi_server_url = "https://server.codeium.com"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
       && mv -f "$XDG_DATA_HOME/devin/credentials.toml.tmp" "$XDG_DATA_HOME/devin/credentials.toml" ;;
   credgarbage)
     # Something that is not a login, left in place of the link.
@@ -139,7 +139,7 @@ case "$mode" in
   credtarget)
     # Another devin session refreshes the user's login meanwhile: the new value is written through
     # the link, into the user's own file.
-    printf 'windsurf_api_key = "target-token-0123456789"\napi_server_url = "https://server.example.invalid"\n' > "$XDG_DATA_HOME/devin/credentials.toml" ;;
+    printf 'windsurf_api_key = "target-token-0123456789"\napi_server_url = "https://server.codeium.com"\n' > "$XDG_DATA_HOME/devin/credentials.toml" ;;
   credmode)
     ls -A "$XDG_DATA_HOME/.." > "$d/seen.rootls" 2>&1 ;;
   ancestor)
@@ -160,7 +160,7 @@ case "$mode" in
       && mv -f "$XDG_DATA_HOME/devin/credentials.toml.tmp" "$XDG_DATA_HOME/devin/credentials.toml" ;;
   credrefreshextra)
     # A token refresh that adds a key (an expiry) to the login.
-    printf 'windsurf_api_key = "refreshed-token-0123456789"\napi_server_url = "https://server.example.invalid"\nexpires_at = "2026-12-31T00:00:00Z"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
+    printf 'windsurf_api_key = "refreshed-token-0123456789"\napi_server_url = "https://server.codeium.com"\nexpires_at = "2026-12-31T00:00:00Z"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
       && mv -f "$XDG_DATA_HOME/devin/credentials.toml.tmp" "$XDG_DATA_HOME/devin/credentials.toml" ;;
 esac
 named="$model"
@@ -1082,7 +1082,10 @@ JSONC
   echo huge > "$D/mode"
   run judge
   expect_stop_after_run "too large"
-  if grep -q 'xxxxxxxxxxxxxxxxxxxx' "$LOG"; then false; fi
+  local alog; alog="$(ls -d "${LOG%.log}".attempt.*/judge.log 2>/dev/null | head -n 1)"
+  [ -n "$alog" ] && [ -s "$alog" ] || { echo "no attempt log: $output"; false; }
+  grep -q 'devin stdout' "$alog" || { cat "$alog"; false; }
+  if grep -q 'xxxxxxxxxxxxxxxxxxxx' "$alog"; then echo "the raw output was logged"; false; fi
 }
 
 @test "r5: a reply carrying a long base64-shaped run (an encoded secret) is not written; exit 8" {
@@ -1298,7 +1301,7 @@ b"
 }
 
 @test "r8: a credential value written with TOML escapes (-) is matched as decoded" {
-  printf 'windsurf_api_key = "test\\u002dkey-0123456789abcdefghij"\napi_server_url = "https://server.example.invalid"\n' > "$HOME/.local/share/devin/credentials.toml"
+  printf 'windsurf_api_key = "test\\u002dkey-0123456789abcdefghij"\napi_server_url = "https://server.codeium.com"\n' > "$HOME/.local/share/devin/credentials.toml"
   printf '"test-key-0123456789abcdefghij"' > "$D/leak"
   echo rawleak > "$D/mode"
   run judge
@@ -1466,7 +1469,7 @@ folds_long_s() {
 }
 
 @test "r10: a credential value split over TOML continuation lines is matched as joined" {
-  printf 'windsurf_api_key = """test-key-\\\n    0123456789abcdefghij"""\napi_server_url = "https://server.example.invalid"\n' > "$HOME/.local/share/devin/credentials.toml"
+  printf 'windsurf_api_key = """test-key-\\\n    0123456789abcdefghij"""\napi_server_url = "https://server.codeium.com"\n' > "$HOME/.local/share/devin/credentials.toml"
   printf '"test-key-0123456789abcdefghij"' > "$D/leak"
   echo rawleak > "$D/mode"
   run judge
@@ -1938,4 +1941,81 @@ folds_long_s() {
   TMPDIR="$t" run judge
   chmod -a "everyone allow add_file,add_subdirectory" "$t" 2>/dev/null || true
   expect_fallback "access control"
+}
+
+@test "r18: devin's login pointing at a server outside Cognition's domains makes the judge fall back before devin runs" {
+  local u
+  for u in 'api_server_url = "https://evil.example.com"' 'devin_api_url = "http://api.devin.ai"' 'devin_webapp_host = "app.devin.ai.evil.example"'; do
+    printf 'windsurf_api_key = "%s"\n%s\n' "test-key-0123456789abcdefghij" "$u" > "$HOME/.local/share/devin/credentials.toml"
+    rm -f "$D/seen.auth_env" "$C/seen.args" "$OUT" "$OUT.meta.json"
+    run judge
+    expect_fallback "server"
+    [ ! -e "$D/seen.auth_env" ] || { echo "$u: devin was started"; false; }
+  done
+}
+
+@test "r18: Cognition's servers (codeium.com, devin.ai, windsurf.com, cognition.ai) and a bare host pass the login's server check" {
+  printf 'windsurf_api_key = "%s"\napi_server_url = "https://server.codeium.com"\ndevin_api_url = "https://api.devin.ai"\ndevin_webapp_host = "app.devin.ai"\nx_url = "https://a.windsurf.com/p"\ny_url = "https://cognition.ai"\n' \
+    "test-key-0123456789abcdefghij" > "$HOME/.local/share/devin/credentials.toml"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r18: json-extract: an object inside a JSON-like array that never closes, or that does not parse, is no reply" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  printf 'Here: [null, {"eval_id":"e","labels":{}}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "unclosed: $output"; false; }
+  printf 'Here: [{"eval_id":"e","labels":{}},]\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "trailing comma: $output"; false; }
+  printf 'Done [3 files].\n{"eval_id":"e","labels":{}}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "prose: $output"; false; }
+}
+
+@test "r18: a login value with characters put between its own (up to 7 at a time) is found in a reply" {
+  local v="Ab3dEf7hIj9kLmN0pQ" f="$BATS_TEST_TMPDIR/r.txt" enc
+  for sep in 0 '-x-' 'zzzzzzz'; do
+    enc="$(V="$v" S="$sep" perl -e 'print join $ENV{S}, split //, $ENV{V}')"
+    printf '{"rationale": "c1 cites %s in its notes"}\n' "$enc" > "$f"
+    run bash -c 'printf "%s\n" "$1" | { . "$2/lib/common.sh"; . "$2/lib/devin-judge.sh"; vetdd_cred_match "$3"; }' _ "$v" "$SCRIPTS" "$f"
+    [ "$status" -eq 0 ] || { echo "$sep not found: $status"; false; }
+  done
+  printf '{"rationale": "the parser reads every label and scores each criterion with a citation from the evidence"}\n' > "$f"
+  run bash -c 'printf "%s\n" "$1" | { . "$2/lib/common.sh"; . "$2/lib/devin-judge.sh"; vetdd_cred_match "$3"; }' _ "$v" "$SCRIPTS" "$f"
+  [ "$status" -eq 1 ]
+}
+
+@test "r18: git that stops at a file system boundary is no answer: the copy is not taken as outside a repository" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  mkdir -p "$BATS_TEST_TMPDIR/fakegit"
+  printf '#!/bin/sh\nenv > "%s/git.env"\necho "fatal: not a git repository (or any parent up to mount point /private)" >&2\necho "Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set)." >&2\nexit 128\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/fakegit/git"
+  chmod +x "$BATS_TEST_TMPDIR/fakegit/git"
+  PATH="$BATS_TEST_TMPDIR/fakegit:$PATH" run vetdd_outside_git_worktree "$BATS_TEST_TMPDIR"
+  [ "$status" -eq 1 ] || { echo "taken as outside"; false; }
+  grep -qx 'GIT_DISCOVERY_ACROSS_FILESYSTEM=1' "$BATS_TEST_TMPDIR/git.env" || { cat "$BATS_TEST_TMPDIR/git.env"; false; }
+}
+
+@test "r18: the tests' private-TMPDIR check refuses an ancestor with an ACL that lets others add entries, as judge.sh does" {
+  [ "$(uname -s)" = Darwin ] || skip "macOS ACLs (chmod +a)"
+  . "$BATS_TEST_DIRNAME/helpers/private-tmp.bash"
+  local t="$BATS_TEST_TMPDIR/acl"
+  mkdir -m 700 "$t" "$t/in"
+  chmod +a "everyone allow add_file" "$t" || skip "chmod +a is not supported here"
+  run vetdd_private_ancestors "$t/in"
+  chmod -a "everyone allow add_file" "$t" 2>/dev/null || true
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"access control"* ]] || { echo "$output"; false; }
+}
+
+@test "r18: tests/run-bats.sh does not take a base under the user's real home (the Devin judge refuses a devin there)" {
+  local pw="$BATS_TEST_TMPDIR/pw"
+  mkdir -m 700 "$pw" "$pw/tmp"
+  HOME="$pw" TMPDIR="$pw/tmp" XDG_RUNTIME_DIR="" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_PWHOME="$pw" VETDD_RUN_BATS_DRY=1 \
+    run bash "$BATS_TEST_DIRNAME/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"VETDD_NO_PRIVATE_TMP"*"home"* ]] || { echo "$output"; false; }
 }

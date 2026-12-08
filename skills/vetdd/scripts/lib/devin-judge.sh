@@ -18,17 +18,20 @@ vetdd_is_devin_model() {
 # nothing but the copy), never inside a copy itself.
 vetdd_git_isolated() {
   env -i PATH="$PATH" HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+    GIT_DISCOVERY_ACROSS_FILESYSTEM=1 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
 }
 
 # vetdd_outside_git_worktree <dir>: 0 only when git says <dir> is in no repository at all ("not a git
-# repository"). Inside a work tree or a git directory, and any other failure (dubious ownership, git
-# missing), is 1: a check that cannot tell refuses.
+# repository"), having looked up to the root across file systems (macOS's /private/var is another
+# volume than /). Inside a work tree or a git directory, a search that stopped at a file system
+# boundary or mount point, and any other failure (dubious ownership, git missing), is 1: a check that
+# cannot tell refuses.
 vetdd_outside_git_worktree() {
   local err
   if err="$(vetdd_git_isolated -C "$1" rev-parse --is-inside-work-tree 2>&1 >/dev/null)"; then
     return 1
   fi
+  case "$err" in *"mount point"*|*"filesystem boundary"*) return 1 ;; esac
   case "$err" in *"not a git repository"*) return 0 ;; *) return 1 ;; esac
 }
 
@@ -288,7 +291,9 @@ d_run_limited() {
 # lower-cased, so a value spaced apart or split by punctuation is found too; JSON escapes in <file> are
 # decoded first. A value of 12 bytes or more is also looked for reversed, in ROT13, in hex (either
 # case), and in base64 (standard and URL-safe) and base32 at any byte offset (the characters that
-# depend only on the value). Other encodings are not found (see README). Returns
+# depend only on the value), and with up to 7 characters put between each two of its own (spread
+# apart, or split into pieces across the reply's strings). Other encodings are not found (see
+# README). Returns
 # 0 on a match, 1 on none, and 2 when the check cannot run (no value given, <file> unreadable): a
 # caller treats 2 as a match, never as none. The values stay in memory, never in a file.
 vetdd_cred_match() {
@@ -300,6 +305,17 @@ vetdd_cred_match() {
     sub inner { my ($enc, $bits, $k, $x) = @_; my $e = $enc->(("\0" x $k) . $x); $e =~ s/=+$//;
       my $head = int((8 * $k + $bits - 1) / $bits); my $tail = (8 * ($k + length $x)) % $bits ? 1 : 0;
       substr($e, $head, length($e) - $head - $tail) }
+    # spread(text, value): the value'"'"'s characters appear in order in text with at most 7 others
+    # between each two (a value with characters put between its own); the earliest match of each
+    # next character is taken.
+    sub spread { my ($t, $x) = @_; my $f = substr($x, 0, 1); my $p = -1;
+      while (($p = index($t, $f, $p + 1)) >= 0) {
+        my ($q, $ok) = ($p, 1);
+        for my $k (1 .. length($x) - 1) {
+          my $o = index(substr($t, $q + 1, 8), substr($x, $k, 1));
+          if ($o < 0) { $ok = 0; last } $q += $o + 1 }
+        return 1 if $ok }
+      0 }
     my @vals = grep { length } map { chomp; $_ } <STDIN>;
     @vals or exit 2;
     local $/; open(my $f, "<", shift) or exit 2; my $t = <$f>; $t = "" unless defined $t;
@@ -331,6 +347,7 @@ vetdd_cred_match() {
         exit 0 if index($s, $x) >= 0;
         (my $ns = lc $s) =~ s/[^a-z0-9]//g;
         for my $n (@norm) { exit 0 if length($n) >= 12 && index($ns, $n) >= 0 }
+        exit 0 if length($nx) >= 12 && spread($ns, $nx);
         (my $ws = $s) =~ s/\s+//g; my $uw = uc $ws;
         for my $n (@b64) { exit 0 if length($n) >= 12 && index($ws, $n) >= 0 }
         for my $n (@b32) { exit 0 if length($n) >= 12 && index($uw, $n) >= 0 }
@@ -458,6 +475,24 @@ d_fs_names() {
   done
 }
 
+# d_cred_servers <credentials file>: return 0 when every value under a key ending in _url or _host
+# names a host in Cognition's domains (codeium.com, devin.ai, windsurf.com, cognition.ai, or a name
+# under one), with https:// or no scheme; else print the first such key's name (never its value) and
+# return 1. A file that cannot be read is not ok.
+d_cred_servers() {
+  perl -e '
+    open(my $f, "<", shift) or do { print "the file"; exit 1 };
+    while (<$f>) {
+      while (/\b([A-Za-z0-9_]+_(?:url|host))\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27)/gi) {
+        my ($k, $v) = ($1, defined $2 ? $2 : $3);
+        my $ok = $v =~ m{^(?:https://)?([A-Za-z0-9.-]+)(?::[0-9]+)?(?:[/?#].*)?$}i
+          && lc($1) =~ /(?:^|\.)(?:codeium\.com|devin\.ai|windsurf\.com|cognition\.ai)$/;
+        unless ($ok) { print $k; exit 1 }
+      }
+    }
+    exit 0' "$1"
+}
+
 # d_acl_ok <dir>: no access control list entry on <dir> lets anyone but the user or root add, delete,
 # write, or take over entries (as install.sh's acl_ok). On macOS the list is read with /bin/ls -lde
 # (one that cannot be read is not ok); on Linux with getfacl when there is one, where a named user or
@@ -583,6 +618,10 @@ vetdd_devin_judge() {
   # stays in the copy and is not written back (vetdd_devin_login_note warns).
   ( umask 077; cp "$d_cred" "$d_root/data/devin/credentials.toml" ) || die "cannot copy devin's credentials file into $d_root" 1
   d_cred_sum="$(vetdd_sha256 "$d_root/data/devin/credentials.toml")" || die "cannot read devin's credentials file" 1
+  # The login file names the servers devin sends to (api_server_url, devin_api_url, ...): only
+  # Cognition's are what Q4 agreed to. Checked on the copy devin reads, before devin first runs.
+  d_why="$(d_cred_servers "$d_root/data/devin/credentials.toml")" \
+    || { fallback_reason="devin's login names a server outside Cognition's domains (codeium.com, devin.ai, windsurf.com, cognition.ai) or one that is not https, in $(printf '%s' "$d_why" | vetdd_printable), so the judge input does not go to it; devin is not used"; return 1; }
   # The credential values, for a match against what devin prints (kept in memory, never written).
   # With none to match, nothing devin prints can be checked for them: fail closed.
   d_cred_init="${d_cred_init:-}

@@ -37,8 +37,19 @@ vetdd_last_json_object() {
     # a key (a corrected verdict with a trailing comma, or cut off): the provisional verdict before it
     # is no answer.
     my $badlate = 0;
-    # $inarr: where a JSON array of objects that never closes starts (past the end: none).
-    my $inarr = $n + 1;
+    # $inarr: where a JSON-like array that never closes starts (past the end: none); $arrend: where
+    # the last JSON-like array that closes but does not parse ends. An object inside either is one of
+    # its elements, never a reply of its own. JSON-like: "[" then one whole JSON value followed by ","
+    # or "]" (an element of an array). Prose is not: "[reading files", "[3 files]", or a quote that
+    # never closes where it should ("Scores ["c1 is 2]" runs on into the next line).
+    my $inarr = $n + 1; my $arrend = -1;
+    my $jsonlike = sub {
+      my $p = $_[0];
+      return 0 unless substr($s, $p, 64) =~ /^\[\s*(?:[\[{"0-9-]|true\b|false\b|null\b)/;
+      my $win = substr($s, $p + 1, 1 << 18);
+      $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);
+      my ($v, $used) = eval { JSON::PP->new->allow_nonref->decode_prefix($win) };
+      defined $used && substr($win, $used) =~ /^\s*[,\]]/ };
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }
@@ -62,15 +73,14 @@ vetdd_last_json_object() {
           my $rest = substr($s, $i); $walked += length $rest; exit 1 if $walked > 20_000_000;
           $badlate = 1 if grep { $rest =~ /"\Q$_\E"\s*:/ } @keys;
         }
-        # A JSON array of objects ("[" then "{") that never closes was cut off: an object inside it
-        # is one of its elements, never a reply of its own, so nothing after it is a candidate.
-        $inarr = $i if $c eq "[" && $inarr > $n && substr($s, $i, 64) =~ /^\[\s*\{/;
+        # A JSON-like array that never closes was cut off: nothing after it is a candidate.
+        $inarr = $i if $c eq "[" && $inarr > $n && $jsonlike->($i);
         $i++; next }
       my $span = substr($s, $i, $j - $i + 1);
       $decoded += length $span; exit 1 if $decoded > 8 * (1 << 20);
       my $v = eval { $json->decode($span) };
       if (defined $v) {
-        if (ref $v eq "HASH" && $i < $inarr) {
+        if (ref $v eq "HASH" && $i < $inarr && $i > $arrend) {
           $best = $span if $i > $broken;
           my $have = grep { exists $v->{$_} } @keys;
           if (@keys && $have == @keys) { $keyed = $span; $partial = undef; $badlate = 0 }
@@ -78,6 +88,7 @@ vetdd_last_json_object() {
         }
         $i = $j + 1; next }
       $broken = $j if $c eq "{" && $j > $broken;
+      $arrend = $j if $c eq "[" && $j > $arrend && $jsonlike->($i);
       $badlate = 1 if $c eq "{" && defined $keyed && grep { $span =~ /"\Q$_\E"\s*:/ } @keys;
       $i++;
     }
