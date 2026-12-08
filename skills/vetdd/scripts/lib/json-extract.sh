@@ -37,6 +37,8 @@ vetdd_last_json_object() {
     # a key (a corrected verdict with a trailing comma, or cut off): the provisional verdict before it
     # is no answer.
     my $badlate = 0;
+    # $inarr: where a JSON array of objects that never closes starts (past the end: none).
+    my $inarr = $n + 1;
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }
@@ -60,12 +62,15 @@ vetdd_last_json_object() {
           my $rest = substr($s, $i); $walked += length $rest; exit 1 if $walked > 20_000_000;
           $badlate = 1 if grep { $rest =~ /"\Q$_\E"\s*:/ } @keys;
         }
+        # A JSON array of objects ("[" then "{") that never closes was cut off: an object inside it
+        # is one of its elements, never a reply of its own, so nothing after it is a candidate.
+        $inarr = $i if $c eq "[" && $inarr > $n && substr($s, $i, 64) =~ /^\[\s*\{/;
         $i++; next }
       my $span = substr($s, $i, $j - $i + 1);
       $decoded += length $span; exit 1 if $decoded > 8 * (1 << 20);
       my $v = eval { $json->decode($span) };
       if (defined $v) {
-        if (ref $v eq "HASH") {
+        if (ref $v eq "HASH" && $i < $inarr) {
           $best = $span if $i > $broken;
           my $have = grep { exists $v->{$_} } @keys;
           if (@keys && $have == @keys) { $keyed = $span; $partial = undef; $badlate = 0 }

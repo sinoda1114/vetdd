@@ -43,29 +43,33 @@ vetdd_abs_exe() {
   printf '%s\n' "$p"
 }
 
-# vetdd_devin_sandbox_profile <devin> <file> <root> <copy> <prompt> <home> <user temp dir>: write a
-# sandbox-exec profile to <file> (a new file). Starting a program is denied except <devin> itself and
+# vetdd_devin_sandbox_profile <devin> <file> <root> <copy> <prompt> <home> <user temp dir> [<tmpdir>]:
+# write a sandbox-exec profile to <file> (a new file). Starting a program is denied except <devin> itself and
 # its real path (devin 3000.16.16 under it starts no MCP server and no bash, and answers with its read
 # tools as usual; measured). Writing is denied except in <root> (devin's home, config, data, tmp,
 # prompt, and export) and a few devices. Reading is denied under <home>, the password database's home,
-# /Users, /Volumes, /private/tmp, and <user temp dir> (other runs, worktrees, and the codex fallback's
-# input live there), then allowed back for <root>, <copy>, and <prompt>; the last matching rule wins.
+# /Users, /Volumes, /private/tmp, <user temp dir>, and <tmpdir> (the TMPDIR this run made its trees in:
+# other runs, worktrees, and the codex fallback's input live there), then allowed back for <root>, <copy>, and <prompt>; the last matching rule wins.
 # Each path is named as given and as its real path. What stays readable is the system's folders and
 # anything outside those (a repository outside HOME, for one).
 # Returns 2, writing nothing, when a path holds a character outside printable ASCII, a quote, or a
 # backslash (the profile's string syntax is not JSON; such a path could name another one), or when
-# <root> holds <copy> (devin could write the copy); 1 when the file cannot be written.
+# <root> holds <copy> (devin could write the copy); 3 when devin (or its real path) is under HOME,
+# /Users, or /Volumes, where it could not read itself; 1 when the file cannot be written.
 vetdd_devin_sandbox_profile() {
   perl -MCwd=realpath -MFile::Spec -MFcntl=O_WRONLY,O_CREAT,O_EXCL -e '
-    my ($bin, $out, $root, $ws, $pf, $home, $utmp) = @ARGV;
+    my ($bin, $out, $root, $ws, $pf, $home, $utmp, $tmp) = @ARGV;
     sub canon { my $p = File::Spec->canonpath(File::Spec->rel2abs($_[0])); $p }
     sub both { my %s; grep { $_ ne "" && $_ ne "/" && !$s{$_}++ }
       map { my $a = canon($_); my $r = realpath($a); ($a, defined $r ? canon($r) : ()) } grep { defined && $_ ne "" } @_ }
     my $pw = (getpwuid($<))[7];
     my @names = do { my %s; grep { !$s{$_}++ } ($bin, grep { defined } realpath($bin)) };
     my @w = both($root); my @c = both($ws); my @l = both($pf);
-    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", $utmp);
+    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", $utmp, $tmp);
     for my $x (@names, @w, @c, @l, @deny) { exit 2 if $x =~ /[^\x20-\x7e]|["\\]/ }
+    # devin under a folder no read is allowed back in (HOME, /Users, /Volumes) cannot read itself.
+    for my $r (both($home, $pw, "/Users", "/Volumes")) {
+      for my $x (@names) { exit 3 if index(canon($x) . "/", "$r/") == 0 } }
     for my $r (@w) { for my $x (@c) { exit 2 if "$x/" eq "$r/" || index("$x/", "$r/") == 0 } }
     my $sub = sub { join " ", map { "(subpath \"$_\")" } @_ };
     my $text = "(version 1)\n(allow default)\n(deny process-exec)\n"
@@ -454,6 +458,30 @@ d_fs_names() {
   done
 }
 
+# d_acl_ok <dir>: no access control list entry on <dir> lets anyone but the user or root add, delete,
+# write, or take over entries (as install.sh's acl_ok). On macOS the list is read with /bin/ls -lde
+# (one that cannot be read is not ok); on Linux with getfacl when there is one, where a named user or
+# group entry, or a default one, with write is refused (the mask is not applied: refusing more is the
+# safe side). Elsewhere only the mode bits are checked.
+d_acl_ok() {
+  local out me
+  me="$(id -un 2>/dev/null)" || return 1
+  if [ "$(uname -s)" = Darwin ]; then
+    out="$(/bin/ls -lde "$1" 2>/dev/null)" || return 1
+    printf '%s\n' "$out" | awk -v me="user:$me" '
+      NR > 1 && / allow / && /add_file|add_subdirectory|delete_child|write|append|chown/ \
+        && $2 != me && $2 != "user:root" { found = 1 }
+      END { exit found }'
+  elif command -v getfacl >/dev/null 2>&1; then
+    out="$(getfacl -pn "$1" 2>/dev/null)" || return 1
+    printf '%s\n' "$out" | awk -F: -v u="$(id -u)" '
+      /^#/ || NF < 3 { next }
+      $1 == "default" && $NF ~ /w/ { found = 1 }
+      ($1 == "user" || $1 == "group") && $2 != "" && $2 != u && $2 != "0" && $3 ~ /w/ { found = 1 }
+      END { exit found }'
+  fi
+}
+
 # d_refuse_workspace: why devin must not start in $d_ws, or nothing. Devin reads project settings and
 # hooks (.devin, .cognition, .windsurf, .agents, in any letter case: macOS file systems usually ignore
 # case; a dangling link counts) from its workspace, every directory above it, and possibly the
@@ -474,6 +502,11 @@ d_refuse_workspace() {
     # One owned by another user (not root) is theirs to write whatever its mode bits say.
     if [ -n "$(find "$dir" -maxdepth 0 \( -perm -g+w -o -perm -o+w -o \( ! -user "$uid" ! -user 0 \) \) -print 2>/dev/null)" ]; then
       printf "a directory above devin's copy can be written by other users (group or others) or is owned by another user (not root), who could put a setting devin reads there, so devin does not start there; set TMPDIR to a directory only you can write"
+      return 0
+    fi
+    # The mode bits are not all: an access control list entry can let others add entries too.
+    if ! d_acl_ok "$dir"; then
+      printf "a directory above devin's copy has an access control list entry that lets other users add or change entries (or its list cannot be read), so devin does not start there; set TMPDIR to a directory only you can write"
       return 0
     fi
     # One listing per directory (a TMPDIR may hold a thousand entries); ls -A lists dangling links too.
@@ -588,10 +621,11 @@ $(d_cred_values "$d_cred")"
     || die "cannot render the output contract of references/judge-prompt.md" 1
   d_rc=0
   vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
-    "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" || d_rc=$?
+    "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR:-/tmp}" || d_rc=$?
   case "$d_rc" in
     0) ;;
     2) fallback_reason="devin's sandbox profile cannot name its paths (one holds a character outside printable ASCII, a quote, or a backslash, or devin's writable root holds its copy), so devin is not used"; return 1 ;;
+    3) fallback_reason="devin is installed under HOME, /Users, or /Volumes, which its sandbox does not let it read, so it could not start; install it outside them (Homebrew puts it under /opt/homebrew)"; return 1 ;;
     *) die "cannot write devin's sandbox profile in $d_root" 1 ;;
   esac
   left="$(env_left clear_devin_env "HOME XDG_CONFIG_HOME XDG_DATA_HOME TMPDIR TERM")" \

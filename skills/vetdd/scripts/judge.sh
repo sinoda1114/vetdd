@@ -50,7 +50,7 @@
 # deny rules, so devin runs under a sandbox-exec profile that denies reads under HOME, /Users,
 # /Volumes, /private/tmp, and the user's temporary folder except its own root, copy, and prompt (the
 # system's folders and a repository outside HOME stay readable; codex's read-only sandbox reads the
-# whole disk); writes and the network are blocked. Devin's stdout, stderr, and `devin auth status` output go to the judge log only
+# whole disk); writes are blocked by that profile, and the web by devin's own settings (the profile allows the network devin needs to reach its API). Devin's stdout, stderr, and `devin auth status` output go to the judge log only
 # when they hold nothing secret (never into the fallback reason); its export (which can hold what it
 # read) stays in the private tree and is removed with it.
 # Usage: judge.sh --rubric <file> --candidates <dir> --out <json> --eval-id <id> --run-id <id>
@@ -658,7 +658,11 @@ if [ "$engine" = devin ]; then
     # fallback judges afresh, never next to the failed judge's scores.
     vetdd_devin_remove
     if [ -n "${d_judged:-}" ]; then
-      die "the Devin judge ($model) ran on the candidates but could not deliver ($(printf '%s' "$fallback_reason" | vetdd_printable)); a candidate's text could have caused that, so the judge input does not go to codex and the run is stopped. Run it again, or judge it with a codex model named in --model (--model $fallback_model)" 3
+      # Under VETDD_JUDGE_FALLBACK=none only Devin's provider is agreed: name no codex model.
+      d_hint="Run it again."
+      [ "$judge_fallback" = none ] || [ -z "$fallback_model" ] \
+        || d_hint="Run it again, or judge it with a codex model named in --model (--model $fallback_model)."
+      die "the Devin judge ($model) ran on the candidates but could not deliver ($(printf '%s' "$fallback_reason" | vetdd_printable)); a candidate's text could have caused that, so the judge input does not go to codex and the run is stopped. $d_hint" 3
     fi
     if [ "$judge_fallback" = none ]; then
       die "the Devin judge ($model) could not deliver ($(printf '%s' "$fallback_reason" | vetdd_printable)), and VETDD_JUDGE_FALLBACK=none keeps the judge input from going to codex; the run is blocked" 3

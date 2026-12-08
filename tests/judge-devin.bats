@@ -1687,7 +1687,7 @@ folds_long_s() {
   both_ws="$(both "$ws" | sed 's/.*/(subpath "&")/' | paste -sd ' ' -)"
   pwhome="$(perl -e 'print((getpwuid($<))[7])')"
   utmp="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || utmp=""
-  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} | sed 's/.*/(deny file-read* (subpath "&"))/')"
+  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} "$TMPDIR" | sed 's/.*/(deny file-read* (subpath "&"))/')"
   local want
   want="$(printf '(version 1)\n(allow default)\n(deny process-exec)\n(allow process-exec %s)\n(deny file-write*)\n(allow file-write* %s (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd") (literal "/dev/dtracehelper"))\n%s\n(allow file-read* %s %s %s)' \
     "$lits" "$both_root" "$deny" "$both_root" "$both_ws" "$(both "$pf" | sed 's/.*/(literal "&")/' | paste -sd ' ' -)")"
@@ -1888,4 +1888,54 @@ folds_long_s() {
   VETDD_NO_PRIVATE_TMP="no private dir" run "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" "$BATS_TEST_DIRNAME/smoke-install.bats"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"# skip"* ]] || { echo "$output"; false; }
+}
+
+@test "r17: json-extract: an object inside a JSON array cut off before its closing bracket is no reply" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  printf 'Here: [{"eval_id":"e","labels":{}}, {"eval_id":"e","labels":{"c1":1}}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  # Prose in brackets before the verdict is no array of objects: the verdict is still found.
+  printf '[reading files\n{"eval_id":"e","labels":{}}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "$output"; false; }
+}
+
+@test "r17: a TMPDIR outside HOME and the user's temporary folder is denied to devin's reads too" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/u"
+  mkdir -p "$t/root" "$t/ws" "$t/othertmp"; : > "$t/root/prompt.txt"
+  printf '#!/bin/sh\n' > "$t/devin" && chmod +x "$t/devin"
+  vetdd_devin_sandbox_profile "$t/devin" "$t/p.sb" "$t/root" "$t/ws" "$t/root/prompt.txt" "$t/home" "" "$t/othertmp"
+  grep -qxF "(deny file-read* (subpath \"$t/othertmp\"))" "$t/p.sb" || { cat "$t/p.sb"; false; }
+}
+
+@test "r17: devin installed under HOME (which its sandbox denies) is not used; the reason says so, not 'not logged in'" {
+  mkdir -p "$HOME/.local/bin"
+  cp "$D/devin" "$HOME/.local/bin/devin"
+  cp "$D/reply.json" "$HOME/.local/bin/reply.json"
+  VETDD_DEVIN_BIN="$HOME/.local/bin/devin" run judge
+  expect_fallback "installed under"
+  [[ "$(jq -r '.fallback_reason' "$OUT.meta.json")" != *"not logged in"* ]]
+}
+
+@test "r17: under VETDD_JUDGE_FALLBACK=none, a stop after devin ran names no codex model" {
+  printf 'I will not give a verdict.\n' > "$D/agentmsg"
+  VETDD_JUDGE_FALLBACK=none run judge --model swe-2-1-high
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"Run it again"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"--model"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"codex model"* ]] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+}
+
+@test "r17: a directory above devin's copy with an ACL that lets others add entries makes the judge fall back" {
+  [ "$(uname -s)" = Darwin ] || skip "macOS ACLs (chmod +a)"
+  local t="$BATS_TEST_TMPDIR/acltmp"
+  mkdir -m 700 "$t"
+  chmod +a "everyone allow add_file,add_subdirectory" "$t" || skip "chmod +a is not supported here"
+  TMPDIR="$t" run judge
+  chmod -a "everyone allow add_file,add_subdirectory" "$t" 2>/dev/null || true
+  expect_fallback "access control"
 }
