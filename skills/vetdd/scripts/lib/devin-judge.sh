@@ -43,18 +43,40 @@ vetdd_abs_exe() {
   printf '%s\n' "$p"
 }
 
-# vetdd_devin_sandbox_profile <devin> <file>: write a sandbox-exec profile to <file> (a new file)
-# that allows everything but starting a program, except <devin> itself and its real path, each a JSON
-# string (quotes and backslashes escaped). devin 3000.16.16 under it starts no MCP server and no bash,
-# and answers with its read tools as usual (measured).
+# vetdd_devin_sandbox_profile <devin> <file> <root> <copy> <prompt> <home> <user temp dir>: write a
+# sandbox-exec profile to <file> (a new file). Starting a program is denied except <devin> itself and
+# its real path (devin 3000.16.16 under it starts no MCP server and no bash, and answers with its read
+# tools as usual; measured). Writing is denied except in <root> (devin's home, config, data, tmp,
+# prompt, and export) and a few devices. Reading is denied under <home>, the password database's home,
+# /Users, /Volumes, /private/tmp, and <user temp dir> (other runs, worktrees, and the codex fallback's
+# input live there), then allowed back for <root>, <copy>, and <prompt>; the last matching rule wins.
+# Each path is named as given and as its real path. What stays readable is the system's folders and
+# anything outside those (a repository outside HOME, for one).
+# Returns 2, writing nothing, when a path holds a character outside printable ASCII, a quote, or a
+# backslash (the profile's string syntax is not JSON; such a path could name another one), or when
+# <root> holds <copy> (devin could write the copy); 1 when the file cannot be written.
 vetdd_devin_sandbox_profile() {
-  perl -MJSON::PP -MCwd=abs_path -MFcntl=O_WRONLY,O_CREAT,O_EXCL -e '
-    my ($bin, $out) = @ARGV; my $j = JSON::PP->new->allow_nonref->canonical;
-    my @names = ($bin); my $r = abs_path($bin); push @names, $r if defined $r && $r ne $bin;
-    my $lit = join " ", map { "(literal " . $j->encode($_) . ")" } @names;
+  perl -MCwd=realpath -MFile::Spec -MFcntl=O_WRONLY,O_CREAT,O_EXCL -e '
+    my ($bin, $out, $root, $ws, $pf, $home, $utmp) = @ARGV;
+    sub canon { my $p = File::Spec->canonpath(File::Spec->rel2abs($_[0])); $p }
+    sub both { my %s; grep { $_ ne "" && $_ ne "/" && !$s{$_}++ }
+      map { my $a = canon($_); my $r = realpath($a); ($a, defined $r ? canon($r) : ()) } grep { defined && $_ ne "" } @_ }
+    my $pw = (getpwuid($<))[7];
+    my @names = do { my %s; grep { !$s{$_}++ } ($bin, grep { defined } realpath($bin)) };
+    my @w = both($root); my @c = both($ws); my @l = both($pf);
+    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", $utmp);
+    for my $x (@names, @w, @c, @l, @deny) { exit 2 if $x =~ /[^\x20-\x7e]|["\\]/ }
+    for my $r (@w) { for my $x (@c) { exit 2 if "$x/" eq "$r/" || index("$x/", "$r/") == 0 } }
+    my $sub = sub { join " ", map { "(subpath \"$_\")" } @_ };
+    my $text = "(version 1)\n(allow default)\n(deny process-exec)\n"
+      . "(allow process-exec " . join(" ", map { "(literal \"$_\")" } @names) . ")\n"
+      . "(deny file-write*)\n"
+      . "(allow file-write* " . $sub->(@w) . " (literal \"/dev/null\") (literal \"/dev/tty\") (subpath \"/dev/fd\") (literal \"/dev/dtracehelper\"))\n"
+      . join("", map { "(deny file-read* (subpath \"$_\"))\n" } @deny)
+      . "(allow file-read* " . $sub->(@w) . " " . $sub->(@c) . " " . join(" ", map { "(literal \"$_\")" } @l) . ")\n";
     sysopen(my $f, $out, O_WRONLY | O_CREAT | O_EXCL, 0600) or exit 1;
-    print {$f} "(version 1)\n(allow default)\n(deny process-exec)\n(allow process-exec $lit)\n" or exit 1;
-    close $f or exit 1;' "$1" "$2"
+    print {$f} $text or exit 1;
+    close $f or exit 1;' "$@"
 }
 
 # vetdd_abs_dir <path>: <path> made absolute from here (mktemp under a relative TMPDIR returns one).
@@ -105,7 +127,7 @@ vetdd_devin_config() {
 }
 
 # Run only in a subshell (as clear_codex_env): the caller's environment goes, then the private HOME,
-# config, data (only a link to the login), and TMPDIR.
+# config, data (only a 0600 copy of the login), and TMPDIR.
 clear_devin_env() {
   clear_caller_env
   # Absolute entries only: a relative or empty one would find a tool devin starts (rg, git) in the
@@ -197,9 +219,9 @@ d_cred_values() {
     print "$_\n" for sort @u;' "$@" 2>/dev/null
 }
 
-# vetdd_devin_login_note: devin's login is a long-lived API key, never written back. When devin left a
-# file in place of the link that differs from the user's login at the start, say so (no value): the
-# user checks `devin auth status`. Only while this run's private tree is there ($dpriv set).
+# vetdd_devin_login_note: devin's login is a long-lived API key, never written back. When devin's copy
+# of it differs from what it was given at the start, say so (no value): the user checks
+# `devin auth status`. Only while this run's private tree is there ($dpriv set).
 vetdd_devin_login_note() {
   local l="${d_root:-}/data/devin/credentials.toml"
   [ -n "${dpriv:-}" ] && [ -n "${d_root:-}" ] && [ -f "$l" ] && [ ! -L "$l" ] || return 0
@@ -314,8 +336,8 @@ vetdd_codex_values() {
 }
 
 # d_has_cred <file>: whether <file> holds a value of devin's credentials: those read at the start, those
-# of a file devin wrote in place of the link (a refreshed token), and those now in the user's file,
-# read through the link (another devin session may refresh it meanwhile), and codex's login values
+# of devin's copy (a token it refreshed), and those now in the user's file,
+# read again (another devin session may refresh it meanwhile), and codex's login values
 # (vetdd_login_values), so the log holds neither. As vetdd_cred_match.
 d_has_cred() {
   { vetdd_login_values
@@ -470,7 +492,7 @@ d_check_work() {
 # other than $model (or none), or no JSON object in its output. A reply that quotes devin's own
 # credentials stops judge.sh with exit 8; a local step that fails stops it with exit 1, as for codex.
 # Devin's copy (of the blind-checked copy) is read-only in a tree of its own; its root (home, config,
-# login link, prompt, output, export) is another private tree. Both are removed before codex runs.
+# login copy, prompt, output, export) is another private tree. Both are removed before codex runs.
 vetdd_devin_judge() {
   d_bin="${VETDD_DEVIN_BIN:-devin}"
   d_path="$(vetdd_abs_exe "$d_bin")" \
@@ -488,7 +510,6 @@ vetdd_devin_judge() {
   d_cred="$(vetdd_abs_dir "${XDG_DATA_HOME:-$HOME/.local/share}/devin/credentials.toml")"
   [ -f "$d_cred" ] \
     || { fallback_reason="devin is not logged in (no devin/credentials.toml in its data directory); run \`devin auth login\`"; return 1; }
-  d_cred_sum="$(vetdd_sha256 "$d_cred")" || die "cannot read devin's credentials file" 1
   # Fresh roots inside fresh private directories: nothing in them was there before this run.
   dpriv="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-devin.XXXXXX")" || die "cannot create a temporary directory" 1
   dpriv="$(vetdd_abs_dir "$dpriv")"
@@ -498,9 +519,11 @@ vetdd_devin_judge() {
   { [ ! -e "$d_root" ] && [ ! -L "$d_root" ] && [ ! -e "$dws/judge" ]; } || die "$d_root already exists" 1
   mkdir -m 700 "$d_root" && mkdir "$d_root/home" "$d_root/cfg" "$d_root/cfg/devin" "$d_root/data" \
     "$d_root/data/devin" "$d_root/tmp" \
-    && ln -s "$d_cred" "$d_root/data/devin/credentials.toml" \
     || die "cannot create the directories of $d_root" 1
-  vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" || die "cannot write devin's sandbox profile in $d_root" 1
+  # A 0600 copy of the login, not a link: devin's sandbox denies reads under HOME. A refreshed login
+  # stays in the copy and is not written back (vetdd_devin_login_note warns).
+  ( umask 077; cp "$d_cred" "$d_root/data/devin/credentials.toml" ) || die "cannot copy devin's credentials file into $d_root" 1
+  d_cred_sum="$(vetdd_sha256 "$d_root/data/devin/credentials.toml")" || die "cannot read devin's credentials file" 1
   # The credential values, for a match against what devin prints (kept in memory, never written).
   # With none to match, nothing devin prints can be checked for them: fail closed.
   d_cred_init="${d_cred_init:-}
@@ -537,6 +560,14 @@ $(d_cred_values "$d_cred")"
   [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }
   { cat "$work/prompt.txt" && printf '\n' && render_block 2; } > "$d_root/prompt.txt" \
     || die "cannot render the output contract of references/judge-prompt.md" 1
+  d_rc=0
+  vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
+    "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" || d_rc=$?
+  case "$d_rc" in
+    0) ;;
+    2) fallback_reason="devin's sandbox profile cannot name its paths (one holds a character outside printable ASCII, a quote, or a backslash, or devin's writable root holds its copy), so devin is not used"; return 1 ;;
+    *) die "cannot write devin's sandbox profile in $d_root" 1 ;;
+  esac
   left="$(env_left clear_devin_env "HOME XDG_CONFIG_HOME XDG_DATA_HOME TMPDIR TERM")" \
     || die "cannot read what devin's environment would hold: env -0 listed no HOME (an env without -0?)" 1
   [ -z "$left" ] || { fallback_reason="judge.sh cannot take these out of devin's environment:$(printf '%s' "$left" | vetdd_printable)"; return 1; }

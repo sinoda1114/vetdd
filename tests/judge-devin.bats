@@ -84,7 +84,9 @@ ls -A "$HOME" > "$d/seen.home_ls" 2>&1
 cp "$XDG_CONFIG_HOME/devin/config.json" "$d/seen.config" 2>/dev/null
 (cd "$XDG_DATA_HOME" && find . | sort) > "$d/seen.data_tree" 2>&1
 readlink "$XDG_DATA_HOME/devin/credentials.toml" > "$d/seen.cred_link" 2>&1
-ls -ld ../* > "$d/seen.parent_ls" 2>&1
+ls -l "$XDG_DATA_HOME/devin/credentials.toml" | cut -c1-10 > "$d/seen.cred_perm" 2>&1
+cksum < "$XDG_DATA_HOME/devin/credentials.toml" > "$d/seen.cred_sum" 2>&1
+ls -ld ../*> "$d/seen.parent_ls" 2>&1
 ls -A ../.. > "$d/seen.grandparent_ls" 2>&1
 model=""; export=""; pf=""; prev=""
 for a in "$@"; do
@@ -607,13 +609,17 @@ expect_fallback() {
   [ -z "$(ls -A "$TMPDIR")" ] || { ls -la "$TMPDIR"; false; }
 }
 
-@test "r1: devin's XDG_DATA_HOME is private and holds only a link to the user's credentials.toml" {
+@test "r16: devin's XDG_DATA_HOME is private and holds only a 0600 copy of the user's credentials.toml (no link into HOME, which devin cannot read)" {
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   local data; data="$(sed -n 's/^XDG_DATA_HOME=//p' "$D/seen.env")"
   [ -n "$data" ] && [ "$data" != "$HOME/.local/share" ]
   [ "$(cat "$D/seen.data_tree")" = "$(printf '%s\n' . ./devin ./devin/credentials.toml)" ]
-  [ "$(cat "$D/seen.cred_link")" = "$HOME/.local/share/devin/credentials.toml" ]
+  [ -z "$(cat "$D/seen.cred_link")" ] || { cat "$D/seen.cred_link"; false; }
+  [ "$(cat "$D/seen.cred_perm")" = "-rw-------" ] || { cat "$D/seen.cred_perm"; false; }
+  [ "$(cat "$D/seen.cred_sum")" = "$(cksum < "$HOME/.local/share/devin/credentials.toml")" ]
+  # The copy is not written back and no WARN is given for an unchanged one.
+  [[ "$output" != *"replaced its login"* ]] || { echo "$output"; false; }
 }
 
 @test "r1: without the user's credentials.toml, devin counts as not logged in and the judge falls back" {
@@ -1641,8 +1647,35 @@ folds_long_s() {
   [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
   local real lits; real="$(cd "$D" && pwd -P)/devin"
   lits="(literal \"$D/devin\")"; [ "$real" = "$D/devin" ] || lits="$lits (literal \"$real\")"
-  [ "$(cat "$SBX/seen.sb")" = "$(printf '(version 1)\n(allow default)\n(deny process-exec)\n(allow process-exec %s)' "$lits")" ] \
-    || { cat "$SBX/seen.sb"; false; }
+  # Writes only in devin's root (its home, config, data, tmp, prompt, and export); reads denied under
+  # HOME (the variable's and the password database's), /Users, /Volumes, /private/tmp, and the user's
+  # temporary folder, each as given and as its real path, then allowed back for the root, devin's
+  # copy, and the prompt file.
+  local root ws pf both_root both_ws deny="" x r pwhome utmp
+  root="$(sed -n 's/^XDG_DATA_HOME=//p' "$D/seen.env")"; root="${root%/data}"
+  ws="$(cat "$D/seen.pwd")"; pf="$(devin_arg --prompt-file)"
+  [ "$pf" = "$root/prompt.txt" ] || { echo "prompt: $pf"; false; }
+  # Each path as given (slashes collapsed, none trailing) and as its real path, once.
+  both() {
+    local y z
+    for y in "$@"; do
+      y="$(printf '%s' "$y" | sed 's#//*#/#g; s#/$##')"; printf '%s\n' "$y"
+      # The real path of the nearest existing directory above (the run's root is removed by now).
+      local up="$y" rest=""
+      while [ ! -d "$up" ] && [ "$up" != / ]; do rest="/${up##*/}$rest"; up="$(dirname "$up")"; done
+      z="$(cd "$up" && pwd -P)$rest"
+      [ -z "$z" ] || printf '%s\n' "$z"
+    done | awk '$0 != "" && $0 != "/" && !s[$0]++'
+  }
+  both_root="$(both "$root" | sed 's/.*/(subpath "&")/' | paste -sd ' ' -)"
+  both_ws="$(both "$ws" | sed 's/.*/(subpath "&")/' | paste -sd ' ' -)"
+  pwhome="$(perl -e 'print((getpwuid($<))[7])')"
+  utmp="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || utmp=""
+  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} | sed 's/.*/(deny file-read* (subpath "&"))/')"
+  local want
+  want="$(printf '(version 1)\n(allow default)\n(deny process-exec)\n(allow process-exec %s)\n(deny file-write*)\n(allow file-write* %s (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd") (literal "/dev/dtracehelper"))\n%s\n(allow file-read* %s %s %s)' \
+    "$lits" "$both_root" "$deny" "$both_root" "$both_ws" "$(both "$pf" | sed 's/.*/(literal "&")/' | paste -sd ' ' -)")"
+  [ "$(cat "$SBX/seen.sb")" = "$want" ] || { diff <(printf '%s\n' "$want") "$SBX/seen.sb"; false; }
   # auth status, plugins list, --version, and the judge: each wrapped, devin right after the profile.
   [ "$(grep -c '^-f$' "$SBX/seen.argv")" -eq 4 ] || { cat "$SBX/seen.argv"; false; }
   [ "$(awk 'p == 2 { print; p = 0; next } p == 1 { p = 2; next } $0 == "-f" { p = 1 }' "$SBX/seen.argv" | sort -u)" = "$D/devin" ]
@@ -1655,16 +1688,79 @@ folds_long_s() {
   [ ! -e "$D/seen.auth_env" ]
 }
 
-@test "r12: the sandbox profile names devin and its real path as JSON strings (quotes and backslashes escaped)" {
+@test "r16: a devin path with a quote, a backslash, or a character outside printable ASCII gets no sandbox profile; codex judges" {
+  local n dir
+  for n in 'we"ird' 'back\slash' "$(printf 'caf\303\251')" "$(printf 'tab\tname')"; do
+    dir="$BATS_TEST_TMPDIR/bin-$n"
+    mkdir -p "$dir" && cp "$D/devin" "$dir/devin"
+    cp "$D/reply.json" "$dir/reply.json"
+    rm -f "$SBX/seen.sb" "$C/seen.args" "$OUT" "$OUT.meta.json"
+    VETDD_DEVIN_BIN="$dir/devin" run judge
+    expect_fallback "sandbox profile"
+    [ ! -e "$SBX/seen.sb" ] || { echo "$n: a profile was used"; false; }
+  done
+}
+
+@test "r16: the sandbox profile is refused when a root, the copy, the prompt, or HOME has a quote, a backslash, or a non-ASCII character" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
-  local dir="$BATS_TEST_TMPDIR/we\"ird\\dir"
-  mkdir -p "$dir" "$BATS_TEST_TMPDIR/l"
-  printf '#!/bin/sh\n' > "$dir/devin" && chmod +x "$dir/devin"
-  ln -s "$dir/devin" "$BATS_TEST_TMPDIR/l/devin"
-  vetdd_devin_sandbox_profile "$BATS_TEST_TMPDIR/l/devin" "$BATS_TEST_TMPDIR/p.sb"
-  local want
-  want="$(jq -rn --arg a "$BATS_TEST_TMPDIR/l/devin" --arg b "$(cd "$dir" && pwd -P)/devin" '"(allow process-exec (literal \($a | tojson)) (literal \($b | tojson)))"')"
-  [ "$(sed -n 4p "$BATS_TEST_TMPDIR/p.sb")" = "$want" ] || { cat "$BATS_TEST_TMPDIR/p.sb"; echo "$want"; false; }
+  local t="$BATS_TEST_TMPDIR/u" bad n rc
+  mkdir -p "$t/root" "$t/ws"; : > "$t/root/prompt.txt"
+  printf '#!/bin/sh\n' > "$t/devin" && chmod +x "$t/devin"
+  vetdd_devin_sandbox_profile "$t/devin" "$t/ok.sb" "$t/root" "$t/ws" "$t/root/prompt.txt" "$t/home" ""
+  [ -s "$t/ok.sb" ]
+  for bad in 'q"x' 'b\x' "$(printf 'n\303\251')" "$(printf 'c\001x')"; do
+    mkdir -p "$t/$bad"
+    for n in 3 4 6; do
+      local a=("$t/devin" "$t/p.sb" "$t/root" "$t/ws" "$t/root/prompt.txt" "$t/home" "")
+      a[$((n - 1))]="$t/$bad"
+      rc=0; vetdd_devin_sandbox_profile "${a[@]}" || rc=$?
+      [ "$rc" -eq 2 ] || { echo "arg $n ($bad): rc $rc"; false; }
+      [ ! -e "$t/p.sb" ] || { echo "arg $n ($bad): a profile was written"; false; }
+    done
+  done
+}
+
+@test "r16: the sandbox profile is refused when the writable root holds devin's copy" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/u" rc=0
+  mkdir -p "$t/root/ws"; : > "$t/root/prompt.txt"
+  printf '#!/bin/sh\n' > "$t/devin" && chmod +x "$t/devin"
+  vetdd_devin_sandbox_profile "$t/devin" "$t/p.sb" "$t/root" "$t/root/ws" "$t/root/prompt.txt" "$t/home" "" || rc=$?
+  [ "$rc" -eq 2 ] && [ ! -e "$t/p.sb" ]
+  rc=0; vetdd_devin_sandbox_profile "$t/devin" "$t/p.sb" "$t/root" "$t/root" "$t/root/prompt.txt" "$t/home" "" || rc=$?
+  [ "$rc" -eq 2 ] && [ ! -e "$t/p.sb" ]
+  # A sibling whose name starts with the root's is not inside it.
+  mkdir -p "$t/root2"
+  vetdd_devin_sandbox_profile "$t/devin" "$t/p.sb" "$t/root" "$t/root2" "$t/root/prompt.txt" "$t/home" ""
+  [ -s "$t/p.sb" ]
+}
+
+@test "r16: under the real sandbox-exec, the profile denies reading a file under HOME (also through /System/Volumes/Data) and allows the root" {
+  [ -x /usr/bin/sandbox-exec ] || skip "no /usr/bin/sandbox-exec (not macOS)"
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/real" h
+  mkdir -p "$t/root" "$t/ws" "$t/home"
+  printf 'canary-in-home\n' > "$t/home/canary"
+  printf 'in-root\n' > "$t/root/prompt.txt"
+  printf 'in-ws\n' > "$t/ws/file"
+  printf '#!/bin/sh\n' > "$t/devin" && chmod +x "$t/devin"
+  vetdd_devin_sandbox_profile "$t/devin" "$t/p.sb" "$t/root" "$t/ws" "$t/root/prompt.txt" "$t/home" "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)"
+  # The same profile, but with cat as the one program it may start.
+  sed 's|^(allow process-exec .*|(allow process-exec (literal "/bin/cat"))|' "$t/p.sb" > "$t/cat.sb"
+  grep -qx '(allow process-exec (literal "/bin/cat"))' "$t/cat.sb"
+  h="$(cd "$t/home" && pwd -P)"
+  # Controls first: cat runs, and reads what the profile allows back.
+  run /usr/bin/sandbox-exec -f "$t/cat.sb" /bin/cat "$t/root/prompt.txt"
+  [ "$status" -eq 0 ] && [ "$output" = in-root ] || { echo "control (root): $status $output"; false; }
+  run /usr/bin/sandbox-exec -f "$t/cat.sb" /bin/cat "$t/ws/file"
+  [ "$status" -eq 0 ] && [ "$output" = in-ws ] || { echo "control (ws): $status $output"; false; }
+  [ "$(cat "$t/home/canary")" = canary-in-home ]
+  [ -r "/System/Volumes/Data$h/canary" ] || { echo "no /System/Volumes/Data path for $h"; false; }
+  for x in "$t/home/canary" "$h/canary" "/System/Volumes/Data$h/canary"; do
+    run /usr/bin/sandbox-exec -f "$t/cat.sb" /bin/cat "$x"
+    [ "$status" -ne 0 ] || { echo "read $x: $output"; false; }
+    [[ "$output" != *canary-in-home* ]] || { echo "read $x: $output"; false; }
+  done
 }
 
 @test "r13: a corrected verdict after a provisional one goes to the schema check even when it misses a key (exit 5)" {
