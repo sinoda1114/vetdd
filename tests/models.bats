@@ -214,3 +214,13 @@ m() { "$SCRIPTS/models.sh" "$@"; }
   theirs="$(sed -n 's/^VETDD_ALNUM=//p' "$SCRIPTS/lib/common.sh")"
   [ -n "$mine" ] && [ "$mine" = "$theirs" ] || { echo "models.sh [$mine] lib/common.sh [$theirs]"; false; }
 }
+
+@test "r30: an invalid VETDD_MODEL_JUDGE_FALLBACK does not stop a judge named by VETDD_MODEL_JUDGE; it still stops the default that would use it" {
+  unset VETDD_JUDGE_PROVIDERS
+  VETDD_MODEL_JUDGE_FALLBACK=swe-2-1-high VETDD_MODEL_JUDGE=swe-2-1-high run m judge
+  [ "$status" -eq 0 ] && [ "$output" = swe-2-1-high ] || { echo "$status $output"; false; }
+  VETDD_MODEL_JUDGE_FALLBACK=swe-2-1-high run m judge
+  [ "$status" -eq 2 ] || { echo "$status $output"; false; }
+  VETDD_MODEL_JUDGE_FALLBACK=swe-2-1-high VETDD_JUDGE_PROVIDERS=cognition run m judge
+  [ "$status" -eq 0 ] && [ "$output" = swe-2-1-high ] || { echo "$status $output"; false; }
+}

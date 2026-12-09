@@ -502,11 +502,18 @@ if out:
 # codex_config_refusal <codex home>: print why codex must not run and return 1, or return 0. The
 # files read: <codex home>/config.toml, and every .codex/config.toml from the working directory and
 # from the judge's copy up to / (a project's config; --ignore-user-config does not load it on codex
-# 0.171.0, but a later codex might). No file: no python is needed. Otherwise the first of python3.14
+# 0.171.0, but a later codex might), and the system's /etc/codex/config.toml and managed_config.toml,
+# which codex 0.171.0 loads even with --ignore-user-config (VETDD_CODEX_SYSTEM_DIR replaces /etc/codex
+# only under VETDD_TEST=1, for the tests). No file: no python is needed. Otherwise the first of python3.14
 # to python3.11 and python3 that can import tomllib reads them; none refuses.
 codex_config_refusal() {
-  local files="" f d py="" c why
+  local files="" f d py="" c why sys=/etc/codex
+  [ "${VETDD_TEST:-}" != 1 ] || [ -z "${VETDD_CODEX_SYSTEM_DIR:-}" ] || sys="$VETDD_CODEX_SYSTEM_DIR"
   [ ! -e "$1/config.toml" ] || files="$1/config.toml"
+  for f in "$sys/config.toml" "$sys/managed_config.toml"; do
+    [ ! -e "$f" ] || files="$files
+$f"
+  done
   for d in "$PWD" "$jdir"; do
     d="$(cd "$d" 2>/dev/null && pwd -P)" || continue
     while :; do

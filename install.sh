@@ -67,11 +67,11 @@ done
 # as the fallback. devin's login is not checked here: `devin auth status` can reach the network, and
 # judge.sh checks it in the judge's own environment.
 if ! command -v devin >/dev/null 2>&1; then
-  say "WARNING: devin not found: the separate judge falls back to codex (below). Install Devin CLI and run \`devin auth login\` to judge with SWE-2.1 (with VETDD_JUDGE_PROVIDERS=cognition or cognition,openai)"
+  say "WARNING: devin not found: a judge with Cognition authorized (VETDD_JUDGE_PROVIDERS=cognition,openai) falls back to codex (below), and one with only Cognition (cognition) ends blocked. Install Devin CLI and run \`devin auth login\` to judge with SWE-2.1"
 fi
 codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
 if ! command -v codex >/dev/null 2>&1; then
-  say "WARNING: codex not found: the separate judge has no fallback when devin cannot run, and without both, test and verify modes end blocked. Install it (npm install -g @openai/codex) and log in with a file login (below)"
+  say "WARNING: codex not found: by default (VETDD_JUDGE_PROVIDERS unset or openai) codex is the only judge, so test and verify modes end blocked; with cognition,openai there is no fallback when devin cannot run. Install it (npm install -g @openai/codex) and log in with a file login (below)"
 elif [ ! -f "$codex_home/auth.json" ]; then
   say "WARNING: no codex file login ($codex_home/auth.json): the judge cannot use a keyring login. Set cli_auth_credentials_store = \"file\" in $codex_home/config.toml and run \`codex login\`"
 elif [ -n "$(find -H "$codex_home/auth.json" -maxdepth 0 \( -perm -g+r -o -perm -o+r \) 2>/dev/null)" ]; then

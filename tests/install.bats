@@ -741,3 +741,8 @@ fake_upg() {
   PATH="$fb:$(without getent)" run "$INSTALL" --dest "$BATS_TEST_TMPDIR/grp/vetdd"
   [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
+
+@test "r30: without codex the warning says that by default codex is the only judge" {
+  PATH="$(without codex)" run "$INSTALL"
+  [[ "$output" == *"WARNING: codex not found: by default"*"codex is the only judge"* ]] || { echo "$output"; false; }
+}

@@ -35,7 +35,15 @@ for c in "${TMPDIR:-}" "$darwin" "${XDG_RUNTIME_DIR:-}"; do
   why="$why${why:+; }$w"
 done
 if [ -z "$base" ]; then
-  base="$(cd "${TMPDIR:-/tmp}" && pwd -P)" || { printf 'tests/run-bats.sh: cannot enter %s\n' "${TMPDIR:-/tmp}" >&2; exit 1; }
+  # The fallback is the caller's TMPDIR, else /tmp, but never one inside a git repository: judge.sh
+  # refuses that for every judge, so the tests that start one without devin would fail there too.
+  for c in "${TMPDIR:-}" /tmp; do
+    [ -n "$c" ] && [ -d "$c" ] || continue
+    c="$(cd "$c" && pwd -P)" || continue
+    vetdd_outside_git_worktree "$c" || continue
+    base="$c"; break
+  done
+  [ -n "$base" ] || { printf 'tests/run-bats.sh: no temporary directory outside a git repository (TMPDIR, /tmp)\n' >&2; exit 1; }
   export RUNBATS_NO_PRIVATE_TMP="no private temporary directory: ${why:-none found}"
   printf 'tests/run-bats.sh: WARN: %s; the tests that need the Devin judge are skipped\n' "$RUNBATS_NO_PRIVATE_TMP" >&2
 fi

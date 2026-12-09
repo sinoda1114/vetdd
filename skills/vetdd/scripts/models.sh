@@ -139,7 +139,10 @@ lookup() {
   local role="$1" var value
   # Reject unknown roles before building a variable name from the argument: `${!var}` evaluates an
   # array subscript in the name, so an unchecked role could run a command substitution.
-  declare_default "$role" >/dev/null || { echo "models.sh: unknown role: $role" >&2; exit 2; }
+  # The role is checked against ROLES, not by computing its default: the judge's default reads the
+  # fallback model, whose stale value must not stop a judge named by VETDD_MODEL_JUDGE.
+  case "$role" in ""|*[!a-z-]*) echo "models.sh: unknown role: $role" >&2; exit 2 ;; esac
+  case " $ROLES " in *" $role "*) ;; *) echo "models.sh: unknown role: $role" >&2; exit 2 ;; esac
   var="VETDD_MODEL_$(printf '%s' "$role" | tr 'a-z-' 'A-Z_')"
   # A variable set to the empty string is an invalid override, not a request for the default.
   if [ -n "${!var+set}" ]; then value="${!var}"; else value="$(declare_default "$role")"; fi

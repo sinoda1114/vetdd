@@ -81,13 +81,15 @@ vetdd_devin_sandbox_profile() {
     my $uroot = (defined $utmp && canon($utmp) =~ m{^(/.+)/T$}) ? $1 : "";
     my $bad = sub { $_[0] =~ /[^\x20-\x7e]|["\\]/ };
     my @base = both($home, $pw, "/Users", "/Volumes", "/private/tmp", "/private/var/tmp", $utmp, $uroot, $tmp);
-    # A <more> folder under one of those is denied by that rule already (the allow rules after them
-    # win either way), so it is left out: a name the profile cannot write (a project folder with
-    # Japanese in its name under HOME) does not refuse the whole profile. One no other rule covers
-    # keeps its rule, and refuses the profile below when its name cannot be written.
+    # A <more> folder whose only unwritable characters are bytes past ASCII (a project folder with
+    # Japanese in its name) is left out when it is under one of those, which denies it already (the
+    # allow rules after them win either way), so it does not refuse the whole profile. Every other
+    # <more> keeps its rule: one no other rule covers, or one with a control character, a quote, or a
+    # backslash, still refuses the profile below.
     my @cover = grep { !$bad->($_) } @base;
     my $covered = sub { my $x = "$_[0]/"; scalar grep { index($x, "$_/") == 0 } @cover };
-    my @deny = do { my %s; grep { !$s{$_}++ } @base, grep { !$covered->($_) } both(@more) };
+    my $skip = sub { $bad->($_[0]) && $_[0] !~ /[\x00-\x1f\x7f"\\]/ && $covered->($_[0]) };
+    my @deny = do { my %s; grep { !$s{$_}++ } @base, grep { !$skip->($_) } both(@more) };
     # The same folders by their other names: through the data volume firmlink and by inode under
     # /.vol. The sandbox refuses those already (it checks the file, not the name); listing them
     # keeps that true should it ever go by the name.
@@ -638,6 +640,22 @@ d_cred_servers() {
     exit 0' "$1"
 }
 
+# d_acl_clear <dir>: remove every access control list entry from <dir> (one inherited from TMPDIR
+# included), so nothing made under it inherits one; print why when one is left, or nothing. macOS:
+# /bin/chmod -N, then /bin/ls -lde lists no entry. Linux: setfacl -b -k when there is one, then
+# getfacl lists no named or default entry. Elsewhere (no getfacl) there is nothing to read.
+d_acl_clear() {
+  if [ "$(uname -s)" = Darwin ]; then
+    /bin/chmod -N "$1" 2>/dev/null || true
+    [ "$(/bin/ls -lde "$1" 2>/dev/null | wc -l | tr -d ' ')" = 1 ] \
+      || printf "an access control list on devin's temporary folder could not be removed"
+  elif command -v getfacl >/dev/null 2>&1; then
+    command -v setfacl >/dev/null 2>&1 && setfacl -b -k "$1" 2>/dev/null
+    getfacl -pn "$1" 2>/dev/null | awk -F: '/^#/ || NF < 3 { next } $1 == "default" || ($2 != "" && $1 != "mask") { found = 1 } END { exit found }' \
+      || printf "an access control list on devin's temporary folder could not be removed"
+  fi
+}
+
 # d_acl_ok <dir>: no access control list entry on <dir> lets anyone but the user or root add, delete,
 # write, or take over entries (as install.sh's acl_ok). On macOS the list is read with /bin/ls -lde
 # (one that cannot be read is not ok); on Linux with getfacl when there is one, where a named user or
@@ -785,6 +803,11 @@ vetdd_devin_judge() {
   dpriv="$(vetdd_abs_dir "$dpriv")"
   dws="$(mktemp -d "$d_tmp/vetdd-devin-ws.XXXXXX")" || die "cannot create a temporary directory" 1
   dws="$(vetdd_abs_dir "$dws")"
+  # An access control list TMPDIR passes on (one that lets others read: d_dir_private checks writes
+  # only) would reach the login copy below: the two are cleared of every entry before anything is made
+  # in them, so nothing under them inherits one.
+  d_why="$(d_acl_clear "$dpriv")$(d_acl_clear "$dws")"
+  [ -z "$d_why" ] || { fallback_reason="$d_why, so devin's login is not copied there and devin is not used"; return 1; }
   d_root="$dpriv/root"
   { [ ! -e "$d_root" ] && [ ! -L "$d_root" ] && [ ! -e "$dws/judge" ]; } || die "$d_root already exists" 1
   mkdir -m 700 "$d_root" && mkdir "$d_root/home" "$d_root/cfg" "$d_root/cfg/devin" "$d_root/data" \

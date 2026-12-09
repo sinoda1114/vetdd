@@ -1259,3 +1259,20 @@ hold_codex_lock() {
   [ -s "$w/argv" ] || { echo "the jq wrapper was not used"; false; }
   if grep -q 'ghp_' "$w/argv"; then grep 'ghp_' "$w/argv"; false; fi
 }
+
+@test "r30: a system codex config (/etc/codex config.toml or managed_config.toml) that selects another provider keeps codex from running" {
+  local sys="$BATS_TEST_TMPDIR/etc-codex" f
+  for f in config.toml managed_config.toml; do
+    rm -rf "$sys"; mkdir -p "$sys"
+    printf 'model_provider = "corp"\n' > "$sys/$f"
+    rm -f "$FAKE_ARGS"
+    VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+    [ "$status" -eq 3 ] || { echo "$f: $output"; false; }
+    [[ "$output" == *"$sys/$f"*model_provider* ]] || { echo "$f: $output"; false; }
+    [ ! -e "$FAKE_ARGS" ] || { echo "$f: codex ran"; false; }
+  done
+  # Without VETDD_TEST=1 the variable is not read.
+  rm -f "$FAKE_ARGS"
+  VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}

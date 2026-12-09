@@ -1725,7 +1725,9 @@ folds_long_s() {
   rtop="$(git -C "${CAND%/*}" rev-parse --show-toplevel 2>/dev/null)" || rtop=""
   otop="$(git -C "$(dirname "$OUT")" rev-parse --show-toplevel 2>/dev/null)" || otop=""
   local uroot=""; utmp="${utmp%/}"; case "$utmp" in /*/T) uroot="${utmp%/T}" ;; esac
-  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp /private/var/tmp ${utmp:+"$utmp"} ${uroot:+"$uroot"} "$TMPDIR" "$CAND" "${CAND%/*}" ${rtop:+"$rtop"} "$(dirname "$OUT")" ${otop:+"$otop"} "$PROJ")"
+  # After TMPDIR: the codex login folder (CODEX_HOME, unset here: HOME/.codex) and the folder of devin's
+  # login (XDG_CONFIG_HOME and XDG_DATA_HOME are unset here, so they add nothing).
+  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp /private/var/tmp ${utmp:+"$utmp"} ${uroot:+"$uroot"} "$TMPDIR" "$HOME/.codex" "$HOME/.local/share/devin" "$CAND" "${CAND%/*}" ${rtop:+"$rtop"} "$(dirname "$OUT")" ${otop:+"$otop"} "$PROJ")"
   # The same folders through the data volume firmlink, then /.vol (macOS).
   if [ -d /System/Volumes/Data ]; then
     deny="$(printf '%s\n' "$deny"; printf '%s\n' "$deny" | grep -v '^/System/Volumes/Data/' | sed 's#^#/System/Volumes/Data#')"
@@ -2926,4 +2928,38 @@ TABLE
   run judge --model gpt-6.2-sol
   [ "$status" -eq 6 ] || { echo "$output"; false; }
   [[ "$output" == *"full output in"* ]] || { echo "$output"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r30: with no private temporary directory, tests/run-bats.sh does not fall back to a TMPDIR it refused for being in a git repository" {
+  local r="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$r/t" && chmod 700 "$r" "$r/t"
+  git -C "$r" init -q
+  TMPDIR="$r/t" VETDD_RUN_BATS_DRY=1 VETDD_RUN_BATS_SKIP_DARWIN=1 run env -u XDG_RUNTIME_DIR bash "$BATS_TEST_DIRNAME/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # The base is printed on a line of its own (the WARN goes to stderr, which run merges).
+  printf '%s\n' "$output" | grep -qxF "$(cd /tmp && pwd -P)" || { echo "$output"; false; }
+  if printf '%s\n' "$output" | grep -qxF "$(cd "$r/t" && pwd -P)"; then echo "$output"; false; fi
+  [[ "$output" == *"RUNBATS_NO_PRIVATE_TMP="*"inside a git repository"* ]] || { echo "$output"; false; }
+}
+
+@test "r30: an inherited ACL on TMPDIR that lets others read does not reach devin's copy of the login (macOS)" {
+  [ "$(uname -s)" = Darwin ] || skip "macOS access control lists"
+  local t="$BATS_TEST_TMPDIR/tmpacl"
+  mkdir -m 700 "$t"
+  /bin/chmod +a "everyone allow read,list,search,readattr,readextattr,readsecurity,file_inherit,directory_inherit" "$t"
+  mv "$D/devin" "$D/devin-real"
+  cat > "$D/devin" <<'W'
+#!/bin/sh
+d="$(cd "$(dirname "$0")" && pwd)"
+/bin/ls -le "$XDG_DATA_HOME/devin/credentials.toml" > "$d/acl.cred" 2>&1
+/bin/ls -lde "$XDG_DATA_HOME/devin" "$XDG_DATA_HOME" "$HOME" > "$d/acl.dirs" 2>&1
+exec "$d/devin-real" "$@"
+W
+  chmod +x "$D/devin"
+  TMPDIR="$t" run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ] || { cat "$OUT.meta.json"; false; }
+  [ -s "$D/acl.cred" ] || { echo "the fake devin did not run"; false; }
+  if grep -q 'everyone' "$D/acl.cred" "$D/acl.dirs"; then cat "$D/acl.cred" "$D/acl.dirs"; false; fi
 }
