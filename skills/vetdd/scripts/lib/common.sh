@@ -150,6 +150,22 @@ VETDD_ABANDONED_JQ='
   then .[0] | .cause + (if has("replaced_by") then ", replaced by " + .replaced_by else "" end)
   else error("not a mark") end'
 
+# vetdd_drop_judge_env_keys <meta.json> <out>: <meta.json> with the judge's own settings that name a
+# model maker (VETDD_DEVIN_*, VETDD_CODEX_*) left out of every env_keys list, written to <out>. A run
+# recorded under them says nothing about the run by those names, and the judge's blind check refuses
+# them; VETDD_JUDGE_* names none and stays. A file holding none of them is copied as it is (byte for
+# byte), and one jq cannot read too (the checks after it judge it). The record itself is not changed.
+VETDD_JUDGE_ENV_RE='^VETDD_(DEVIN|CODEX)_'
+vetdd_drop_judge_env_keys() {
+  if jq -e --arg re "$VETDD_JUDGE_ENV_RE" '[.. | objects | .env_keys? | arrays | .[] | strings | select(test($re))] | length > 0' \
+      "$1" > /dev/null 2>&1; then
+    jq --arg re "$VETDD_JUDGE_ENV_RE" '(.. | objects | select(.env_keys? | type == "array") | .env_keys) |= map(select(type != "string" or (test($re) | not)))' \
+      "$1" > "$2"
+  else
+    cp -- "$1" "$2"
+  fi
+}
+
 # vetdd_judge_providers_now <scripts dir>: the providers judge.sh would read now, as models.sh
 # --providers prints them (unset: openai), only cognition, openai, or cognition,openai; exits 2 with
 # models.sh's message when VETDD_JUDGE_PROVIDERS is invalid. A layout calls it before it builds

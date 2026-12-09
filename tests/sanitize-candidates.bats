@@ -877,3 +877,11 @@ exec /bin/mv "$@"'
   [ "$(cat "$DEST/c1/artifact/KEYS.md")" = 'fixes SWE-7, SWE-42-high-priority, and SWE-3-high.' ] || { cat "$DEST/c1/artifact/KEYS.md"; false; }
   if grep -qiE 'swe-[0-9]' "$DEST/c1/artifact/MODELS.md"; then cat "$DEST/c1/artifact/MODELS.md"; false; fi
 }
+
+@test "r40: the judge's own settings (VETDD_DEVIN_*, VETDD_CODEX_*) in a run's env_keys are left out of the copy, so the blind check passes; the workspace's record keeps them" {
+  printf '{"slice_id":"s1","runs":[{"conditions":{"env_keys":["VETDD_ALPHA","VETDD_CODEX_BIN","VETDD_DEVIN_TIMEOUT","VETDD_JUDGE_PROVIDERS"]}}]}\n' > "$SRC/.vetdd/evidence/s1/meta.json"
+  run san --src "$SRC" --label c1 --dest "$DEST"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -c '.runs[0].conditions.env_keys' "$DEST/c1/evidence/s1/meta.json")" = '["VETDD_ALPHA","VETDD_JUDGE_PROVIDERS"]' ] || { cat "$DEST/c1/evidence/s1/meta.json"; false; }
+  jq -e '.runs[0].conditions.env_keys | index("VETDD_DEVIN_TIMEOUT")' "$SRC/.vetdd/evidence/s1/meta.json" > /dev/null
+}

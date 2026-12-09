@@ -292,6 +292,12 @@ copy_into() {
   tar_copy "$src_abs" "$1/artifact" .git node_modules .vetdd || die "copying $src failed" 1
   if [ -d "$src_abs/.vetdd/evidence" ]; then
     tar_copy "$src_abs/.vetdd/evidence" "$1/evidence" || die "copying the evidence failed" 1
+    # As judge-layout.sh does: the judge's own settings (VETDD_DEVIN_*, VETDD_CODEX_*) in a run's
+    # env_keys are left out of the copy, which the blind check would refuse; the workspace keeps them.
+    local m
+    while IFS= read -r -d '' m; do
+      vetdd_drop_judge_env_keys "$m" "$m.tmp" && mv -f "$m.tmp" "$m" || die "copying the evidence failed" 1
+    done < <(find "$1/evidence" -type f -name meta.json -print0)
   fi
   if [ -n "$transcript" ]; then
     cp "$transcript" "$1/transcript.jsonl" || die "copying the transcript failed" 1

@@ -344,7 +344,7 @@ $(d_cred_values "$d_root/data/devin/credentials.toml")"
   # On TERM the watchdog stops every job of its own (its sleep, even one whose pid is not stored yet
   # when TERM arrives) before it exits, so no sleep is left behind. Every half second it also looks at
   # the size of devin's stdout, stderr, and export: past $d_run_cap bytes it leaves
-  # $d_ctl/too-large and stops devin as for a timeout, so devin cannot fill the disk.
+  # $d_ctl/too-large and stops devin as for a timeout, so devin cannot fill the disk through them.
   ( trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
     d_end=$((SECONDS + d_limit))
     while kill -0 "$d_pid" 2>/dev/null; do
@@ -618,7 +618,10 @@ d_run_cap=$d_export_cap
 d_over_cap() {
   local f s
   for f in "$@"; do
-    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    # A link (only the export, in devin's root, can be one) is not followed: it counts as over the
+    # cap, so the watchdog stops devin, and the export is not read after it.
+    [ ! -L "$f" ] || return 0
+    [ -f "$f" ] || continue
     s="$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
     [ -n "$s" ] && [ "$s" -gt "$d_run_cap" ] && return 0
   done
@@ -871,7 +874,7 @@ d_recheck() {
 }
 
 # d_check_work: stop the run (exit 3) when the codex fallback's input ($work) changed since its
-# manifest was taken, or cannot be checked (the manifest itself changed: it is in devin's reach). A
+# manifest was taken, or cannot be checked (the manifest itself changed; it is in $d_ctl, out of devin's reach, and its sha256 in memory is a second guard). A
 # changed judge input is no fallback case: codex would grade what the failed judge changed. Run after
 # every devin call.
 d_check_work() {
@@ -888,7 +891,8 @@ d_check_work() {
 # other than $model (or none), or no JSON object in its output. A reply that quotes devin's own
 # credentials stops judge.sh with exit 8; a local step that fails stops it with exit 1, as for codex.
 # Devin's copy (of the blind-checked copy) is read-only in a tree of its own; its root (home, config,
-# login copy, prompt, output, export) is another private tree. Both are removed before codex runs.
+# login copy, prompt, export) is another private tree, and judge.sh's own files (devin's output, the
+# manifests, the marks, the profile) sit beside it in $d_ctl, which devin can neither read nor write. Both are removed before codex runs.
 vetdd_devin_judge() {
   d_judged=""
   d_bin="${VETDD_DEVIN_BIN:-devin}"
@@ -932,7 +936,7 @@ vetdd_devin_judge() {
   # root, and a link or a pipe it left there under one of those names would have judge.sh, outside
   # the sandbox, write through it or wait on it. The profile denies devin $dpriv but the root.
   d_ctl="$dpriv/ctl"
-  { [ ! -e "$d_root" ] && [ ! -L "$d_root" ] && [ ! -e "$d_ctl" ] && [ ! -L "$d_ctl" ] && [ ! -e "$dws/judge" ]; } || die "$d_root already exists" 1
+  { [ ! -e "$d_root" ] && [ ! -L "$d_root" ] && [ ! -e "$d_ctl" ] && [ ! -L "$d_ctl" ] && [ ! -e "$dws/judge" ]; } || die "$d_root or $d_ctl already exists" 1
   mkdir -m 700 "$d_ctl" || die "cannot create $d_ctl" 1
   mkdir -m 700 "$d_root" && mkdir "$d_root/home" "$d_root/cfg" "$d_root/cfg/devin" "$d_root/data" \
     "$d_root/data/devin" "$d_root/tmp" \
@@ -1020,8 +1024,8 @@ $(d_cred_values "$d_cred")"
   chmod -R a-w "$d_ws" "$work" || die "cannot make devin's workspace read-only" 1
   vetdd_devin_manifest "$d_ws" > "$d_ctl/manifest.before" 2>/dev/null || rm -f "$d_ctl/manifest.before"
   vetdd_devin_manifest "$work" > "$d_ctl/jdir.before" 2>/dev/null || rm -f "$d_ctl/jdir.before"
-  # Both files are in $d_root, which devin (the same user) could write: their sha256 stays in memory,
-  # and a file that no longer has it counts as one that could not be written (cannot-check).
+  # Both files are in $d_ctl, which devin cannot write; their sha256 also stays in memory (a second
+  # guard), and a file that no longer has it counts as one that could not be written (cannot-check).
   # A manifest that could not be taken at all (the walk failed) is no change devin made: fall back
   # before devin runs, instead of a false "changed" stop after it.
   if [ ! -s "$d_ctl/manifest.before" ] || [ ! -s "$d_ctl/jdir.before" ]; then
@@ -1105,10 +1109,11 @@ $(d_cred_values "$d_cred")"
   devin_version="$(head -n 1 "$d_ctl/version.out" 2>/dev/null)"
   printf '%s' "$devin_version" | grep -Eqx 'devin [0-9][0-9.]*( \([0-9A-Za-z._-]+\))?' || devin_version=""
   # What auth status, plugins list, and --version printed (the account's tier, team, and org) is in
-  # devin's root, which its sandbox lets the judge read: it goes before the judge runs.
+  # $d_ctl, which devin cannot read; it goes before the judge runs all the same (nothing kept longer
+  # than it is needed).
   rm -f "$d_ctl/auth.out" "$d_ctl/auth.err" "$d_ctl/plugins.out" "$d_ctl/plugins.err" \
     "$d_ctl/version.out" "$d_ctl/version.err" \
-    || { fallback_reason="the outputs of devin's checks could not be removed from its root before the judge run, so devin is not used"; return 1; }
+    || { fallback_reason="the outputs of devin's checks could not be removed before the judge run, so devin is not used"; return 1; }
   # The directories above the copy again, right before the judge run: a shared TMPDIR could have
   # gained a .devin since the first check.
   d_recheck || return 1

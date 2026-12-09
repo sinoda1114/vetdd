@@ -507,15 +507,9 @@ for s in "${slices[@]}"; do
   meta="$root/.vetdd/evidence/$s/meta.json"
   list="$(jq -r "$SEND" "$meta" 2>/dev/null)" || die "could not read the evidence of slice $s (its meta.json is malformed)" 1
   mkdir -p "$C/evidence/$s/runs" || die "cannot create $C/evidence/$s" 1
-  cp -- "$meta" "$C/evidence/$s/meta.json" || die "cannot copy the evidence of $s" 1
-  # The names of the judge's own settings that name a model maker (VETDD_DEVIN_*, VETDD_CODEX_*),
-  # which the judge's blind check refuses, are left out of env_keys in the copy (the record in the
-  # repository keeps them). VETDD_JUDGE_* names none and stays: a run may have checked the providers.
-  if jq -e '[.. | objects | .env_keys? | arrays | .[] | strings | select(test("^VETDD_(DEVIN|CODEX)_"))] | length > 0' \
-      "$meta" > /dev/null 2>&1; then
-    jq '(.. | objects | select(.env_keys? | type == "array") | .env_keys) |= map(select(type != "string" or (test("^VETDD_(DEVIN|CODEX)_") | not)))' \
-      "$meta" > "$C/evidence/$s/meta.json" || die "cannot copy the evidence of $s" 1
-  fi
+  # The judge's own settings that name a model maker (VETDD_DEVIN_*, VETDD_CODEX_*) are left out of
+  # env_keys in the copy (lib/common.sh); the record in the repository keeps them.
+  vetdd_drop_judge_env_keys "$meta" "$C/evidence/$s/meta.json" || die "cannot copy the evidence of $s" 1
   while IFS="$(printf '\t')" read -r what p; do
     [ -n "$what" ] || continue
     case "$what" in

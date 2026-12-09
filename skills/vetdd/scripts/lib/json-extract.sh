@@ -95,12 +95,14 @@ vetdd_last_json_object() {
     # field. Each key is decoded as a JSON string first, so one written with escapes (w, then an
     # escaped i, then nner) still names winner; one that does not decode is compared as written.
     my $keyjson = JSON::PP->new->allow_nonref;
+    # $nameskey <text> [<words>...]: whether <text> holds a quoted key ("<word>":) that is one of
+    # <words> (default: the keys and the fields).
     my $nameskey = sub {
-      my ($t) = @_; my $seen = 0;
+      my ($t, @w) = @_; @w = @named unless @w; my $seen = 0;
       while ($t =~ /"((?:[^"\\]|\\.)*)"\s*:/g) {
         exit 1 if ++$seen > 100_000;
         my $raw = $1; my $k = eval { $keyjson->decode("\"$raw\"") }; $k = $raw unless defined $k;
-        return 1 if grep { $k eq $_ } @named;
+        return 1 if grep { $k eq $_ } @w;
       }
       return 0 };
     my $objend = sub {
@@ -236,6 +238,12 @@ vetdd_last_json_object() {
         $latearr = $j if $top && defined $keyed;
       }
       $badlate = 1 if $c eq "{" && $top && defined $keyed && $nameskey->($span);
+      # A broken object inside a list after the keyed one (a list that is itself broken or cut off,
+      # whose elements are walked one by one) that names a field (winner, confidence: words
+      # only a verdict uses) is a corrected verdict that did not parse: no answer, never the provisional one.
+      # One that names only a key (eval_id in a diagnostic) keeps the verdict, as before.
+      $badlate = 1 if $c eq "{" && !$top && defined $keyed && @fields
+        && ($i > $inarr || $i > $inobj || $i < $latearr) && $nameskey->($span, @fields);
       $i++;
     }
     # The keys only rank the candidates: an object missing one (a verdict without labels) is still

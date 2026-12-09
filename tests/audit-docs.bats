@@ -156,3 +156,12 @@ EVAL="$BATS_TEST_DIRNAME/../skills/vetdd/modes/eval.md"
   b="$(grep '^8\. \*\*Decide\.\*\*' "$EVAL")"
   [[ "$b" == *"has no \`judge_engine\`: read its \`family: \"codex\"\` as \`judge_engine: \"codex\"\`"* ]] || { echo "$b"; false; }
 }
+
+@test "r40: every judge.sh command eval.md writes out carries VETDD_JUDGE_PROVIDERS, so a run sends to the providers Q4 chose, never back to the unset default" {
+  local b
+  for b in "$(grep '^6\. \*\*Judge\.\*\*' "$EVAL")"; do
+    [[ "$b" == *'`VETDD_JUDGE_PROVIDERS=<'*'> $VETDD/scripts/judge.sh --rubric'* ]] || { echo "$b" | cut -c1-400; false; }
+  done
+  # No judge.sh command in eval.md is written without it.
+  ! grep -o '`[^`]*\$VETDD/scripts/judge\.sh --rubric[^`]*`' "$EVAL" | grep -v '^`VETDD_JUDGE_PROVIDERS=' || false
+}

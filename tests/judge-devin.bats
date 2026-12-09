@@ -3569,3 +3569,37 @@ TABLE
     [ "$(cat "$t")" = original ] || { echo "[$n] written through: $(head -c 200 "$t")"; echo "$output"; false; }
   done
 }
+
+# bats test_tags=no-devin
+@test "r40: json-extract: a broken correction that names a verdict field inside a list after the verdict undoes it; a broken object that names only a key there keeps it" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{}, {"winner":"c2",}]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"winner":"c2",}]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: [{"n":1}, {"confidence":"low",}\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"winner":"c2",}]]\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"x",}]\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"file":"a.js",}]\n
+TABLE
+}
+
+@test "r40: an export devin left as a link is not followed: devin is stopped as for output past the cap, and no verdict of it is kept" {
+  local t="$BATS_TEST_TMPDIR/victim"
+  printf 'original\n' > "$t"
+  printf '%s\n' "$t" > "$D/plant_target"
+  printf 'export.json\n' > "$D/plant"
+  run judge
+  [[ "$output" == *"grew past"* ]] || { echo "$output"; false; }
+  # Left before devin read the candidates (during auth status): codex judges, never devin.
+  [ ! -e "$OUT.meta.json" ] || [ "$(jq -r .judge_engine "$OUT.meta.json")" != devin ] || { cat "$OUT.meta.json"; false; }
+  [ ! -e "$D/seen.args" ] || { echo "devin judged"; false; }
+}
