@@ -444,11 +444,16 @@ if eff.get("model_provider", "openai") != "openai":
     bad.append("model_provider")
 bad += [k for k in ("openai_base_url", "chatgpt_base_url", "forced_chatgpt_workspace_id") if k in eff]
 if len(sys.argv) > 2 and sys.argv[2] == "system":
-    servers = eff.get("mcp_servers")
-    if servers is not None and not isinstance(servers, dict):
-        bad.append("mcp_servers")
-    elif any(not (isinstance(v, dict) and v.get("enabled") is False) for v in (servers or {}).values()):
-        bad.append("mcp_servers")
+    # The top level and the selected profile each: a profile table of servers is merged with the top
+    # level one, never a replacement of it, so neither may hold a server that is on.
+    tables = [c.get("mcp_servers")]
+    if prof is not None:
+        tables.append(profs[prof].get("mcp_servers"))
+    for servers in tables:
+        if servers is not None and not isinstance(servers, dict):
+            bad.append("mcp_servers"); break
+        if any(not (isinstance(v, dict) and v.get("enabled") is False) for v in (servers or {}).values()):
+            bad.append("mcp_servers"); break
 if bad:
     print("sets " + ", ".join(bad)); sys.exit(1)
 ' "$2" ${3:+"$3"} 2>/dev/null
@@ -750,6 +755,10 @@ invoked_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 mkdir -p "${log%/*}" || die "cannot create ${log%/*}" 1
 # Owner-only (the directory is 0700, the log 0600): the log may hold what the judge read.
 attempt_dir="$(mktemp -d "${final_log%.log}.attempt.XXXXXX")" || die "cannot create an attempt directory beside $final_log" 1
+# An access control list the log folder passes on (one that lets others read) would reach the log and
+# a held reply: it is cleared from the attempt directory before anything is written in it.
+why="$(d_acl_clear "$attempt_dir")"
+[ -z "$why" ] || die "$why ($attempt_dir); the judge log is not written there" 1
 log="$attempt_dir/judge.log"
 ( umask 077 && : > "$log" ) || die "cannot write $log" 1
 # An earlier version kept devin's export beside the log; one left from an earlier run is not this one's.
@@ -833,6 +842,13 @@ if [ -n "$login_values" ]; then
     || die "the judge's reply quotes a value of a login (devin's credentials or codex's auth.json), or could not be checked against them; it was not written to $out, and nothing of it was kept" 8
 fi
 
+# keep_held <built> <file>: copy <built> to <file> through the attempt directory (no access control
+# list: a copy made straight in the log folder would inherit its list; a rename keeps the file's own).
+keep_held() {
+  ( umask 077 && rm -f "$attempt_dir/held.tmp" "$2" && cp "$1" "$attempt_dir/held.tmp" && mv -f "$attempt_dir/held.tmp" "$2" ) \
+    || die "cannot keep the reply at $2" 1
+}
+
 # hold_reply <file>: write the reply to <file> (owner only) with every string value that holds a
 # secret shape or an encoded run replaced by "[held: N characters]"; when the result still holds one
 # (a key, a number), only why and how long: the reply is never kept whole.
@@ -844,7 +860,7 @@ hold_reply() {
   if ! jq -e . "$work/reply.json" > /dev/null 2>&1; then
     jq -n --argjson b "$bytes" '{held: "the reply is not JSON and holds text shaped like a secret; it is not kept", bytes: $b}' > "$h" \
       || die "cannot keep the reply at $1" 1
-    ( umask 077 && rm -f "$1" && cp "$h" "$1" ) || die "cannot keep the reply at $1" 1
+    keep_held "$h" "$1"
     return 0
   fi
   paths="$(jq -c '[paths(strings)] | .[]' "$work/reply.json")" || die "cannot read the reply to hold it" 1
@@ -854,7 +870,7 @@ hold_reply() {
     jq -n --argjson b "$bytes" --argjson m "$hold_max" \
       '{held: "the reply holds more than \($m) strings and text shaped like a secret; only its size is kept", bytes: $b}' > "$h" \
       || die "cannot keep the reply at $1" 1
-    ( umask 077 && rm -f "$1" && cp "$h" "$1" ) || die "cannot keep the reply at $1" 1
+    keep_held "$h" "$1"
     return 0
   fi
   while IFS= read -r p; do
@@ -877,7 +893,7 @@ hold_reply() {
       '{held: "the reply holds text shaped like a secret outside its strings; it is not kept", bytes: $b}' > "$h" \
       || die "cannot keep the reply at $1" 1
   fi
-  ( umask 077 && rm -f "$1" && cp "$h" "$1" ) || die "cannot keep the reply at $1" 1
+  keep_held "$h" "$1"
 }
 
 reply_hits="$(vetdd_find_secrets judge-reply < "$work/reply.json")" \

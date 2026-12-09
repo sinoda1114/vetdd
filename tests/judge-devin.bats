@@ -3047,3 +3047,33 @@ W
   VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
   [ "$status" -eq 1 ] || { echo "string: ${output:0:200}"; false; }
 }
+
+# --- Review round 32 (2026-12-09) ---
+
+# bats test_tags=no-devin
+@test "r32: a split run is found even when the pieces before it make a run the input holds" {
+  local f="$BATS_TEST_TMPDIR/r.txt" in="$BATS_TEST_TMPDIR/in"
+  mkdir -p "$in"
+  printf 'quoted Ab3Cd5Ef7Gh9Ij1Kl3Mn and Op5Qr7St9Uv1Wx3Yz5Ab\n' > "$in/evidence.txt"
+  printf '{"a": "Ab3Cd5Ef7Gh9Ij1Kl3Mn", "b": "Op5Qr7St9Uv1Wx3Yz5Ab", "c": "Cd7Ef9Gh1Ij3Kl5", "d": "Mn7Op9Qr1St3Uv5"}\n' > "$f"
+  run bash -c '. "$1/lib/common.sh"; . "$1/lib/devin-judge.sh"; vetdd_encoded_runs "$2" "$3"' _ "$SCRIPTS" "$f" "$in"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"in pieces"* ]] || { echo "not found: $output"; false; }
+  # The quoted pieces alone are left out.
+  printf '{"a": "Ab3Cd5Ef7Gh9Ij1Kl3Mn", "b": "Op5Qr7St9Uv1Wx3Yz5Ab"}\n' > "$f"
+  run bash -c '. "$1/lib/common.sh"; . "$1/lib/devin-judge.sh"; vetdd_encoded_runs "$2" "$3"' _ "$SCRIPTS" "$f" "$in"
+  [ -z "$output" ] || { echo "$output"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r32: json-extract: an object right after an element of an array that never closes (no comma) is no reply" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  printf 'Here: ["note" {"eval_id":"e","labels":{}}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "object: $output"; false; }
+  # Prose with quoted words stays prose: the object after it is the reply.
+  printf 'Files ["a.js" "b.js" changed.\n{"eval_id":"e","labels":{}}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "prose: $output"; false; }
+}

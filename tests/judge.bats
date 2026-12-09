@@ -1321,3 +1321,32 @@ hold_codex_lock() {
   grep -q 'codex.out' "$w/acl.files" || { cat "$w/acl.files"; false; }
   if grep -q 'everyone' "$w/acl.dir" "$w/acl.files"; then cat "$w/acl.dir" "$w/acl.files"; false; fi
 }
+
+# --- Review round 32 (2026-12-09) ---
+
+@test "r32: a system codex config whose profile holds an MCP table still refuses an MCP server at the top level" {
+  local sys="$BATS_TEST_TMPDIR/etc-codex"
+  mkdir -p "$sys"
+  printf 'profile = "p"\n[mcp_servers.mail]\ncommand = "mail-mcp"\n[profiles.p.mcp_servers.other]\ncommand = "x"\nenabled = false\n' > "$sys/config.toml"
+  rm -f "$FAKE_ARGS"
+  VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *mcp_servers* ]] || { echo "$output"; false; }
+  [ ! -e "$FAKE_ARGS" ] || { echo "codex ran"; false; }
+}
+
+@test "r32: an inherited ACL on the log folder that lets others read reaches neither the judge log nor a held reply (macOS)" {
+  [ "$(uname -s)" = Darwin ] || skip "macOS access control lists"
+  local d="${LOG%/*}"
+  mkdir -p "$d" && chmod 700 "$d"
+  /bin/chmod +a "everyone allow read,list,search,readattr,readextattr,readsecurity,file_inherit,directory_inherit" "$d"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  if /bin/ls -le "$LOG" | grep -q everyone; then /bin/ls -le "$LOG"; false; fi
+  write_reply_with_token
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ -s "${LOG%.log}.reply.json" ] || { echo "no held reply"; false; }
+  if /bin/ls -le "${LOG%.log}.reply.json" | grep -q everyone; then /bin/ls -le "${LOG%.log}.reply.json"; false; fi
+  if /bin/ls -lde "${LOG%.log}".attempt.* | grep -q everyone; then /bin/ls -lde "${LOG%.log}".attempt.*; false; fi
+}

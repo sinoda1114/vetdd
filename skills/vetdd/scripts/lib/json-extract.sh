@@ -114,6 +114,9 @@ vetdd_last_json_object() {
       for (1 .. 64) {
         my $tail = substr($s, $q, 4096);
         return 1 if $tail =~ /^\s*\z/ && $q + length($tail) >= $n;
+        # An object or an array right after an element (a missing comma) is one of its elements, as
+        # in a closed array; a quoted word after one ("a.js" "b.js") stays prose.
+        return 1 if $tail =~ /^\s*[\[{]/;
         return 0 unless $tail =~ /^(\s*,\s*)/;
         $q += length $1;
         return 1 if $q >= $n || substr($s, $q, 1) =~ /[\[{]/;

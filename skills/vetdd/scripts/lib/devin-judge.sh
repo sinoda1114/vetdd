@@ -540,8 +540,9 @@ vetdd_encoded_runs() (
     sub shaped { my $x = shift; my $u = () = $x =~ /[A-Z]/g;
       $x =~ /[a-z]/ && $x =~ /[0-9]/ && $u >= 0.25 * length($x) }
     while (/([A-Za-z0-9+]{40,}={0,2})/g) { print "$1\n" if shaped($1) }
-    # Pieces joined: from each piece, the fewest that make a shaped run of 40 or more; the next
-    # look starts after them. Only the pieces a secret would leave are named for the input check.
+    # Pieces joined: from each piece, the fewest that make a shaped run of 40 or more (every piece is
+    # a start: a run left out for the input check may overlap one that is not). Only the pieces a
+    # secret would leave are named for the input check.
     my @p = /([A-Za-z0-9+]{8,}={0,2})/g;
     for (my $i = 0; $i < @p; $i++) {
       for my $j ($i + 1 .. ($i + 7 < $#p ? $i + 7 : $#p)) {
@@ -549,7 +550,7 @@ vetdd_encoded_runs() (
         next unless length($x) >= 40 && shaped($x);
         my @s = grep { /[A-Z]/ && !/^[A-Z]?[a-z]+$/ && !/^[A-Z]+$/ } @p[$i .. $j];
         print join("\t", "J", length($x), @s), "\n" if @s;
-        $i = $j; last;
+        last;
       }
     }' "$f" \
     | while IFS= read -r r; do
@@ -723,11 +724,11 @@ d_acl_clear() {
   if [ "$(uname -s)" = Darwin ]; then
     /bin/chmod -N "$1" 2>/dev/null || true
     [ "$(/bin/ls -lde "$1" 2>/dev/null | wc -l | tr -d ' ')" = 1 ] \
-      || printf "an access control list on the temporary folder %s could not be removed" "$1"
+      || printf "an access control list on a temporary folder could not be removed"
   elif command -v getfacl >/dev/null 2>&1; then
     command -v setfacl >/dev/null 2>&1 && setfacl -b -k "$1" 2>/dev/null
     getfacl -pn "$1" 2>/dev/null | awk -F: '/^#/ || NF < 3 { next } $1 == "default" || ($2 != "" && $1 != "mask") { found = 1 } END { exit found }' \
-      || printf "an access control list on the temporary folder %s could not be removed" "$1"
+      || printf "an access control list on a temporary folder could not be removed"
   fi
 }
 
