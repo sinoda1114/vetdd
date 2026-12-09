@@ -11,7 +11,7 @@ load helpers/eval_fixtures
 setup() {
   # tests/run-bats.sh found no temporary directory that only the user can write: judge.sh would not
   # start devin under it, so these tests cannot run (the rest of the suite does).
-  [ -z "${VETDD_NO_PRIVATE_TMP:-}" ] || skip "$VETDD_NO_PRIVATE_TMP"
+  [ -z "${RUNBATS_NO_PRIVATE_TMP:-}" ] || skip "$RUNBATS_NO_PRIVATE_TMP"
   isolate_git
   # judge.sh reads every .codex/config.toml from the working directory up: not the developer's own.
   cd "$BATS_TEST_TMPDIR"
@@ -77,7 +77,11 @@ if [ "$1" = auth ] && [ "${2:-}" = status ]; then
   [ ! -f "$d/auth_write_glob" ] || for j in $(cat "$d/auth_write_glob"); do chmod u+w "$j" "$j/rubric.md" 2>/dev/null; echo '## 9. planted' >> "$j/rubric.md"; done
   if [ "$(cat "$d/auth" 2>/dev/null)" = out ]; then echo "Not logged in. Run devin auth login"; exit 1; fi
   if [ "$(cat "$d/auth" 2>/dev/null)" = leak ]; then printf 'Not logged in; stale key %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789; exit 1; fi
-  echo "Logged in (via Devin)."; exit 0
+  echo "Logged in (via Devin)."
+  # The account block as devin 3000.16.16 prints it: the file account beside the fake replaces it.
+  if [ -f "$d/account" ]; then cat "$d/account"
+  else printf 'Account:\n  Tier:              Devin Pro\n  Enterprise:        no\n  Team ID:           team-0123\n'; fi
+  exit 0
 fi
 printf '%s\n' "$@" > "$d/seen.args"
 env > "$d/seen.env"
@@ -296,10 +300,15 @@ FAKE
 # Files beside it: mode (fail: exec fails).
 d="$(cd "$(dirname "$0")" && pwd)"
 [ "$1" != --version ] || { echo "codex-cli 0.171.0"; exit 0; }
-if [ "$1" = exec ] && [ "${2:-}" = --help ]; then printf '  --ephemeral\n  --ignore-user-config\n  --ignore-rules\n'; exit 0; fi
+if [ "$1" = exec ] && [ "${2:-}" = --help ]; then printf '  --ephemeral\n  --ignore-user-config\n  --ignore-rules\n  --disable <FEATURE>\n'; exit 0; fi
 if [ "$1" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
 printf '%s\n' "$@" > "$d/seen.args"
 cat > /dev/null
+# statrel: paths below -C whose modes (octal) are written to seen.mode, space-separated.
+if [ -f "$d/statrel" ]; then
+  cdir=""; prev=""; for a in "$@"; do [ "$prev" = "-C" ] && cdir="$a"; prev="$a"; done
+  for r in $(cat "$d/statrel"); do perl -e 'printf "%o\n", (stat shift)[2] & 07777' "$cdir/$r"; done | paste -sd' ' - > "$d/seen.mode"
+fi
 [ ! -f "$d/say" ] || printf 'codex says: %s\n' "$(cat "$d/say")"
 [ "$(cat "$d/mode" 2>/dev/null)" != fail ] || { echo "fake codex: simulated failure" >&2; exit 1; }
 [ "$(cat "$d/mode" 2>/dev/null)" != noreply ] || exit 0
@@ -779,7 +788,8 @@ JSONC
 @test "r6: a project setting of Devin's anywhere inside the copy (a candidate's .devin) stops the run (exit 3): a candidate cannot choose codex as its judge" {
   mkdir -p "$CAND/c1/artifact/.devin"
   printf '{}\n' > "$CAND/c1/artifact/.devin/config.json"
-  run judge
+  # devin is a blinded maker name: a human confirmed this one, so the setting check is what stops it.
+  run judge --allow-words 'c1/*:devin'
   [ "$status" -eq 3 ] || { echo "$output"; false; }
   [[ "$output" == *".devin"* ]]
   [ ! -e "$D/seen.args" ]
@@ -919,7 +929,8 @@ JSONC
 @test "r3: a project setting of Devin's in any letter case (.Devin, .AGENTS) inside the copy stops devin" {
   mkdir -p "$CAND/c2/artifact/.Devin"
   printf '{}\n' > "$CAND/c2/artifact/.Devin/config.json"
-  run judge
+  # devin is a blinded maker name: a human confirmed this one, so the setting check is what stops it.
+  run judge --allow-words 'c2/*:devin'
   [ "$status" -eq 3 ] || { echo "$output"; false; }
   [[ "$output" == *"project setting"* ]]
   [ ! -e "$D/seen.args" ]
@@ -1639,7 +1650,8 @@ folds_long_s() {
 
 @test "r12: a .claude-plugin or .devin-plugin folder in devin's copy stops the run (exit 3)" {
   mkdir -p "$CAND/c1/artifact/.Devin-Plugin"
-  run judge
+  # devin is a blinded maker name: a human confirmed this one, so the plugin check is what stops it.
+  run judge --allow-words 'c1/*:devin'
   [ "$status" -eq 3 ] || { echo "$output"; false; }
   [[ "$output" == *plugin* ]] || { echo "$output"; false; }
   [ ! -e "$C/seen.args" ]
@@ -1690,7 +1702,13 @@ folds_long_s() {
   both_ws="$(both "$ws" | sed 's/.*/(subpath "&")/' | paste -sd ' ' -)"
   pwhome="$(perl -e 'print((getpwuid($<))[7])')"
   utmp="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || utmp=""
-  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} "$TMPDIR" | sed 's/.*/(deny file-read* (subpath "&"))/')"
+  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} "$TMPDIR")"
+  # The same folders through the data volume firmlink, then /.vol (macOS).
+  if [ -d /System/Volumes/Data ]; then
+    deny="$(printf '%s\n' "$deny"; printf '%s\n' "$deny" | grep -v '^/System/Volumes/Data/' | sed 's#^#/System/Volumes/Data#')"
+  fi
+  [ ! -d /.vol ] || deny="$(printf '%s\n/.vol' "$deny")"
+  deny="$(printf '%s\n' "$deny" | sed 's/.*/(deny file-read* (subpath "&"))/')"
   local want
   want="$(printf '(version 1)\n(allow default)\n(deny process-exec)\n(allow process-exec %s)\n(deny file-write*)\n(allow file-write* %s (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd") (literal "/dev/dtracehelper"))\n%s\n(allow file-read* %s %s %s %s)' \
     "$lits" "$both_root" "$deny" "$both_root" "$both_ws" "$(printf '%s\n' "$D/devin" "$real" | awk '!s[$0]++' | sed 's/.*/(literal "&")/' | paste -sd ' ' -)" \
@@ -1882,15 +1900,15 @@ folds_long_s() {
   mkdir "$t" && chmod 1777 "$t"
   HOME="$t" TMPDIR="$t" XDG_RUNTIME_DIR="" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"VETDD_NO_PRIVATE_TMP"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"RUNBATS_NO_PRIVATE_TMP"* ]] || { echo "$output"; false; }
 }
 
-@test "r16: under VETDD_NO_PRIVATE_TMP the Devin tests skip instead of failing" {
-  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" VETDD_NO_PRIVATE_TMP="no private dir" "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" -f 'the default judge is swe-2-1-high' "$BATS_TEST_DIRNAME/judge-devin.bats"
+@test "r16: under RUNBATS_NO_PRIVATE_TMP the Devin tests skip instead of failing" {
+  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" RUNBATS_NO_PRIVATE_TMP="no private dir" "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" -f 'the default judge is swe-2-1-high' "$BATS_TEST_DIRNAME/judge-devin.bats"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"# skip"* ]] || { echo "$output"; false; }
   # The install smoke still runs, judged by codex.
-  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" VETDD_NO_PRIVATE_TMP="no private dir" "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" "$BATS_TEST_DIRNAME/smoke-install.bats"
+  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" RUNBATS_NO_PRIVATE_TMP="no private dir" "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" "$BATS_TEST_DIRNAME/smoke-install.bats"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" != *"# skip"* ]] || { echo "$output"; false; }
 }
@@ -2019,7 +2037,7 @@ folds_long_s() {
   HOME="$pw" TMPDIR="$pw/tmp" XDG_RUNTIME_DIR="" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_PWHOME="$pw" VETDD_RUN_BATS_DRY=1 \
     run bash "$BATS_TEST_DIRNAME/run-bats.sh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"VETDD_NO_PRIVATE_TMP"*"home"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"RUNBATS_NO_PRIVATE_TMP"*"home"* ]] || { echo "$output"; false; }
 }
 
 @test "r19: the login's server check finds URLs and hosts under any key and in any TOML form" {
@@ -2077,6 +2095,114 @@ folds_long_s() {
   mkdir "$t" && chmod 1777 "$t"
   run env -u HOME TMPDIR="$t" XDG_RUNTIME_DIR="" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_DRY=1 bash "$BATS_TEST_DIRNAME/run-bats.sh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"VETDD_NO_PRIVATE_TMP"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"RUNBATS_NO_PRIVATE_TMP"* ]] || { echo "$output"; false; }
   [ ! -e "$t/.cache" ]
+}
+
+@test "r20: the skip reason run-bats.sh exports is not a VETDD_ name, which evidence.sh records" {
+  local t="$BATS_TEST_TMPDIR/shared"
+  mkdir "$t" && chmod 1777 "$t"
+  HOME="$t" TMPDIR="$t" XDG_RUNTIME_DIR="" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"RUNBATS_NO_PRIVATE_TMP="* ]] || { echo "$output"; false; }
+  [[ "$output" != *"VETDD_NO_PRIVATE_TMP"* ]] || { echo "$output"; false; }
+  ! grep -q 'export VETDD_' "$BATS_TEST_DIRNAME/run-bats.sh" || false
+}
+
+@test "r20: json-extract: an object inside an array whose first element does not parse is no reply" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  printf 'Here: [{"eval_id":"e",}, {"eval_id":"e","labels":{}}]\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "closed: $output"; false; }
+  printf 'Here: [{"eval_id":"e",}, {"eval_id":"e","labels":{}}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "unclosed: $output"; false; }
+  # A verdict after a broken array that closed is still the reply.
+  printf 'Draft [{"x":1,}] then\n{"eval_id":"e","labels":{}}\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "after: $output"; false; }
+}
+
+@test "r20: devin's login naming a server without a scheme (an IP address, host:port, host/path) or under another key falls back" {
+  local u
+  for u in 'server = "203.0.113.5"' 'api_endpoint = "evil.example:8443/v1"' 'endpoint = "localhost:8080"' \
+    'api_server = "[2001:db8::1]:443"' 'api_base = "evil-host"' 'x = "evil.example/v1"'; do
+    printf 'windsurf_api_key = "%s"\n%s\n' "test-key-0123456789abcdefghij" "$u" > "$HOME/.local/share/devin/credentials.toml"
+    rm -f "$D/seen.auth_env" "$C/seen.args" "$OUT" "$OUT.meta.json"
+    run judge
+    expect_fallback "server"
+    [ ! -e "$D/seen.auth_env" ] || { echo "$u: devin was started"; false; }
+  done
+}
+
+@test "r20: Cognition's servers without a scheme, and values that are no server, pass the login's server check" {
+  printf 'windsurf_api_key = "%s"\napi_endpoint = "api.devin.ai/v1"\nserver = "server.codeium.com:443"\nversion = "1.2.3"\nuser_id = "1234"\ntoken_type = "bearer"\n' \
+    "test-key-0123456789abcdefghij" > "$HOME/.local/share/devin/credentials.toml"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r20: the read deny list names the firmlink paths and /.vol, and the real sandbox refuses those aliases" {
+  [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/sandbox-exec ] && [ -d /System/Volumes/Data ] || skip "macOS only"
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/fl" h
+  mkdir -p "$t/root" "$t/ws" "$t/home"; : > "$t/root/prompt.txt"
+  printf 'home-secret\n' > "$t/home/secret"
+  h="$(cd "$t/home" && pwd -P)"
+  vetdd_devin_sandbox_profile /bin/cat "$t/p.sb" "$t/root" "$t/ws" "$t/root/prompt.txt" "$t/home" ""
+  grep -qF "(deny file-read* (subpath \"/System/Volumes/Data$h\"))" "$t/p.sb" || { cat "$t/p.sb"; false; }
+  grep -qF '(deny file-read* (subpath "/.vol"))' "$t/p.sb" || { cat "$t/p.sb"; false; }
+  run /usr/bin/sandbox-exec -f "$t/p.sb" /bin/cat "/System/Volumes/Data$h/secret"
+  [ "$status" -ne 0 ] && [[ "$output" != *home-secret* ]] || { echo "firmlink: $status $output"; false; }
+  run /usr/bin/sandbox-exec -f "$t/p.sb" /bin/cat "/.vol/$(stat -f %d "$h/secret")/$(stat -f %i "$h/secret")"
+  [ "$status" -ne 0 ] && [[ "$output" != *home-secret* ]] || { echo "vol: $status $output"; false; }
+}
+
+@test "r20: falling back to codex after the input was made read-only keeps each file's own mode" {
+  chmod 0444 "$CAND/c1/artifact/value.txt"
+  chmod 0640 "$CAND/c1/artifact/README.md"
+  printf 'c1/artifact/value.txt c1/artifact/README.md\n' > "$C/statrel"
+  echo out > "$D/auth"
+  run judge
+  expect_fallback "log"
+  [ "$(cat "$C/seen.mode")" = "444 640" ] || { cat "$C/seen.mode"; false; }
+}
+
+@test "r20: devin judges on a personal account (Devin Free, Trial, or Pro with Enterprise no)" {
+  local tier
+  for tier in "Devin Free" "Devin Trial" "Devin Pro"; do
+    printf 'Account:\n  Tier:              %s\n  Enterprise:        no\n  Team ID:           team-0123\n' "$tier" > "$D/account"
+    rm -f "$D/seen.args" "$C/seen.args" "$OUT" "$OUT.meta.json"
+    run judge
+    [ "$status" -eq 0 ] || { echo "$tier: $output"; false; }
+    [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ] || { echo "$tier"; false; }
+  done
+}
+
+@test "r20: an organisation's account (Enterprise yes, Devin Teams, Devin Enterprise) or an account devin does not describe falls back before devin judges" {
+  local acct
+  for acct in \
+    'Account:\n  Tier:              Devin Pro\n  Enterprise:        yes\n' \
+    'Account:\n  Tier:              Devin Teams\n  Enterprise:        no\n' \
+    'Account:\n  Tier:              Devin Enterprise\n  Enterprise:        no\n' \
+    'Account:\n  Tier:              Devin Pro\n  Enterprise:        no\n  Enterprise:        yes\n' \
+    'Account:\n  Tier:              Devin Pro\n' \
+    'Account:\n  Enterprise:        no\n' \
+    ''; do
+    printf "$acct" > "$D/account"
+    rm -f "$D/seen.args" "$C/seen.args" "$OUT" "$OUT.meta.json"
+    run judge
+    expect_fallback "organisation"
+    [ ! -e "$D/seen.args" ] || { echo "$acct: devin judged"; false; }
+  done
+}
+
+@test "r20: with VETDD_JUDGE_FALLBACK=none an organisation's account stops the run blocked; nothing goes to codex" {
+  printf 'Account:\n  Tier:              Devin Teams\n  Enterprise:        no\n' > "$D/account"
+  VETDD_JUDGE_FALLBACK=none run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *organisation* ]] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ] && [ ! -e "$D/seen.args" ]
 }

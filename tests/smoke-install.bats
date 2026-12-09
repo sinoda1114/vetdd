@@ -19,7 +19,7 @@ setup() {
   cat > "$BATS_TEST_TMPDIR/fake/codex" <<'FAKE'
 #!/bin/sh
 [ "$1" != --version ] || { echo "codex-cli 0.171.0"; exit 0; }
-if [ "$1" = exec ] && [ "${2:-}" = --help ]; then printf '  --ephemeral\n  --ignore-user-config\n  --ignore-rules\n'; exit 0; fi
+if [ "$1" = exec ] && [ "${2:-}" = --help ]; then printf '  --ephemeral\n  --ignore-user-config\n  --ignore-rules\n  --disable <FEATURE>\n'; exit 0; fi
 if [ "$1" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
@@ -36,7 +36,7 @@ FAKE
   # one's message holding its final answer (the verdict), and prints the same verdict among other lines, as Devin's print mode does.
   cat > "$BATS_TEST_TMPDIR/fake/devin" <<'FAKE'
 #!/bin/sh
-if [ "$1" = auth ]; then echo "Logged in (via Devin)."; exit 0; fi
+if [ "$1" = auth ]; then printf 'Logged in (via Devin).\nAccount:\n  Tier:              Devin Pro\n  Enterprise:        no\n'; exit 0; fi
 if [ "$1" = plugins ]; then
   if [ "$*" = "plugins list --process-model in-process" ]; then echo "No plugins installed."; else echo "acme-hooks 1.0.0 (daemon)"; fi
   exit 0
@@ -91,7 +91,7 @@ FAKE
   # The Devin judge needs a private temporary directory (tests/run-bats.sh); without one the smoke is
   # judged by codex, named with --model.
   local want="devin swe-2-1-high" pick=()
-  [ -z "${VETDD_NO_PRIVATE_TMP:-}" ] || { want="codex gpt-6.2-sol"; pick=(--model gpt-6.2-sol); }
+  [ -z "${RUNBATS_NO_PRIVATE_TMP:-}" ] || { want="codex gpt-6.2-sol"; pick=(--model gpt-6.2-sol); }
   VETDD_DEVIN_BIN="$BATS_TEST_TMPDIR/fake/devin" VETDD_CODEX_BIN="$BATS_TEST_TMPDIR/fake/codex" run "$V/judge.sh" --rubric "$CLAUDE_CONFIG_DIR/skills/vetdd/references/final-judge-rubric.md" \
     --candidates "$BATS_TEST_TMPDIR/judge/candidates" --out "$BATS_TEST_TMPDIR/judge/judge.json" \
     --eval-id smoke --run-id r1 --rubric-version 6 "${pick[@]}"

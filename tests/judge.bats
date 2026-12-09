@@ -47,6 +47,7 @@ fi
 if [ "$1" = exec ] && [ "${2:-}" = --help ]; then
   printf '%s\n' "${HOME:-unset}" > "$FAKE_SEEN.home_env.help"
   [ -n "${FAKE_OLD_CODEX:-}" ] || printf '      --ephemeral\n      --ignore-user-config\n      --ignore-rules\n'
+  [ -n "${FAKE_OLD_CODEX:-}" ] || [ -n "${FAKE_NO_DISABLE:-}" ] || printf '      --disable <FEATURE>\n'
   exit 0
 fi
 # Which CODEX_HOME each call ran with, and what it held.
@@ -92,7 +93,7 @@ FAKE
   chmod +x "$BATS_TEST_TMPDIR/fake/codex"
   export VETDD_CODEX_BIN="$BATS_TEST_TMPDIR/fake/codex"
   # codex runs with an allowlisted environment: the fake's own variables are kept by name.
-  export VETDD_JUDGE_KEEP_ENV="FAKE_LOGIN_ESC FAKE_VERSION_READS FAKE_ARGS FAKE_CODEX_VERSION FAKE_VERSION_NOISE FAKE_EDIT_RUBRIC FAKE_EXEC_FAIL FAKE_LOGGED_OUT FAKE_OLD_CODEX FAKE_REFRESH FAKE_REPLY FAKE_SEEN FAKE_SHIM FAKE_STDIN FAKE_USER_AUTH"
+  export VETDD_JUDGE_KEEP_ENV="FAKE_LOGIN_ESC FAKE_VERSION_READS FAKE_ARGS FAKE_CODEX_VERSION FAKE_VERSION_NOISE FAKE_EDIT_RUBRIC FAKE_EXEC_FAIL FAKE_LOGGED_OUT FAKE_OLD_CODEX FAKE_NO_DISABLE FAKE_REFRESH FAKE_REPLY FAKE_SEEN FAKE_SHIM FAKE_STDIN FAKE_USER_AUTH"
   unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT CODEX_HOME
   # The Codex judge, named directly: judge.sh runs Codex with no Devin step (judge-devin.bats has those).
   export VETDD_MODEL_JUDGE="$("$SCRIPTS/models.sh" judge-fallback)"
@@ -1199,4 +1200,33 @@ hold_codex_lock() {
   [ "$(jq -r '.held' "${LOG%.log}.reply.json")" != null ] || { cat "${LOG%.log}.reply.json"; false; }
   [[ "$(jq -r '.held' "${LOG%.log}.reply.json")" == *"strings"* ]] || { cat "${LOG%.log}.reply.json"; false; }
   jq -e 'has("bytes") and (has("labels") | not)' "${LOG%.log}.reply.json" > /dev/null
+}
+
+@test "r20: codex exec runs with --disable apps, so ChatGPT's connected tools (mcp__codex_apps__) are not offered to the judge" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -A1 -x -- '--disable' "$FAKE_ARGS" | grep -qx apps || { cat "$FAKE_ARGS"; false; }
+}
+
+@test "r20: a codex whose exec has no --disable stops with exit 3 before exec" {
+  export FAKE_NO_DISABLE=1
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *--disable* ]] || { echo "$output"; false; }
+  [ ! -e "$FAKE_ARGS" ]
+}
+
+@test "r20: skills the user turned off in config.toml (skills.config, enabled = false) stay off for the judge" {
+  user_codex_home
+  printf '[[skills.config]]\nname = "x"\nenabled = false\n\n[[skills.config]]\npath = "/p/y/SKILL.md"\nenabled = false\n\n[[skills.config]]\nname = "z"\nenabled = true\n' >> "$CODEX_HOME/config.toml"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qxF 'skills.config=[{name = "x", enabled = false}, {path = "/p/y/SKILL.md", enabled = false}]' "$FAKE_ARGS" || { cat "$FAKE_ARGS"; false; }
+}
+
+@test "r20: without skills the user turned off, no skills.config is passed" {
+  user_codex_home
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  if grep -q '^skills.config' "$FAKE_ARGS"; then cat "$FAKE_ARGS"; false; fi
 }

@@ -887,3 +887,12 @@ c1/transcript.jsonl:3: secret: assignment" ]
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == "a.md:1: acme"*"corp" ]] || { printf '%s\n' "$output" | od -c; false; }
 }
+
+@test "r20: Devin, Cognition, and Windsurf are flagged as maker names" {
+  printf 'judged by Devin of Cognition via Windsurf\n' > "$W/a.md"
+  run blind "$W" --placed .
+  [ "$status" -eq 1 ]
+  for w in devin cognition windsurf; do
+    [[ "$output" == *"a.md:1: $w"* ]] || { echo "$output"; false; }
+  done
+}

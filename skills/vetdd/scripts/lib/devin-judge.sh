@@ -53,7 +53,8 @@ vetdd_abs_exe() {
 # prompt, and export) and a few devices. Reading is denied under <home>, the password database's home,
 # /Users, /Volumes, /private/tmp, <user temp dir>, and <tmpdir> (the TMPDIR this run made its trees in:
 # other runs, worktrees, and the codex fallback's input live there), then allowed back for <root>, <copy>, <devin>'s own file (as given and real: a single-file devin under a denied temporary folder still starts), and <prompt>; the last matching rule wins.
-# Each path is named as given and as its real path. What stays readable is the system's folders and
+# Each path is named as given and as its real path, and under /System/Volumes/Data (with /.vol)
+# where those exist. What stays readable is the system's folders and
 # anything outside those (a repository outside HOME, for one).
 # Returns 2, writing nothing, when a path holds a character outside printable ASCII, a quote, or a
 # backslash (the profile's string syntax is not JSON; such a path could name another one), or when
@@ -69,6 +70,12 @@ vetdd_devin_sandbox_profile() {
     my @names = do { my %s; grep { !$s{$_}++ } ($bin, grep { defined } realpath($bin)) };
     my @w = both($root); my @c = both($ws); my @l = both($pf);
     my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", $utmp, $tmp);
+    # The same folders by their other names: through the data volume firmlink and by inode under
+    # /.vol. The sandbox refuses those already (it checks the file, not the name); listing them
+    # keeps that true should it ever go by the name.
+    my $data = "/System/Volumes/Data";
+    if (-d $data) { push @deny, map { "$data$_" } grep { index("$_/", "$data/") != 0 } @deny }
+    push @deny, "/.vol" if -d "/.vol";
     for my $x (@names, @w, @c, @l, @deny) { exit 2 if $x =~ /[^\x20-\x7e]|["\\]/ }
     # devin under a folder no read is allowed back in (HOME, /Users, /Volumes) cannot read itself.
     for my $r (both($home, $pw, "/Users", "/Volumes")) {
@@ -89,6 +96,16 @@ vetdd_devin_sandbox_profile() {
 # vetdd_abs_dir <path>: <path> made absolute from here (mktemp under a relative TMPDIR returns one).
 vetdd_abs_dir() {
   case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$PWD" "$1" ;; esac
+}
+
+# vetdd_devin_personal_account <auth status output>: 0 only when the account block devin 3000.16.16
+# prints says a personal account: an "Enterprise: no" line, no "Enterprise: yes" line, and a Tier of
+# Devin Free, Devin Trial, or Devin Pro. Devin Teams, Devin Enterprise, or fields it cannot read are
+# not (1). The Team ID line is printed for personal accounts too, so it decides nothing.
+vetdd_devin_personal_account() {
+  grep -qE '^[[:space:]]*Enterprise:[[:space:]]*no[[:space:]]*$' "$1" 2>/dev/null || return 1
+  ! grep -qiE '^[[:space:]]*Enterprise:[[:space:]]*yes' "$1" 2>/dev/null || return 1
+  grep -qE '^[[:space:]]*Tier:[[:space:]]*Devin (Free|Trial|Pro)[[:space:]]*$' "$1" 2>/dev/null
 }
 
 # vetdd_devin_org_id <user config>: devin.org_id of the user's config, which may be JSONC (// and /* */
@@ -246,7 +263,33 @@ vetdd_devin_remove() {
   d_root=""
   # Only the judge input this run made read-only ($d_work_ro is set while it is), never a path a
   # caller's environment named.
-  if [ -n "${d_work_ro:-}" ] && [ -n "${work:-}" ]; then chmod -R u+w "$work" 2>/dev/null; d_work_ro=""; fi
+  if [ -n "${d_work_ro:-}" ] && [ -n "${work:-}" ]; then d_work_restore; fi
+}
+
+# d_modes_save <dir>: one line per entry below <dir> (itself too, links left out): its mode bits in
+# octal and its path relative to <dir> in hex, so any file name fits on one line.
+d_modes_save() {
+  perl -MFile::Find -e '
+    my $top = shift;
+    find({ no_chdir => 1, wanted => sub {
+      my @st = lstat $_ or return; return if -l _;
+      (my $r = $File::Find::name) =~ s{^\Q$top\E/?}{};
+      printf "%o %s\n", $st[2] & 07777, unpack("H*", $r) } }, $top);' "$1"
+}
+
+# d_work_restore: give the judge input ($work) back the modes d_modes_save took before it was made
+# read-only ($d_work_modes, held in memory, which devin cannot change), deepest first; a link is left
+# alone. Without them, the owner's write bit is added back.
+d_work_restore() {
+  if [ -n "${d_work_modes:-}" ]; then
+    printf '%s\n' "$d_work_modes" | perl -e '
+      my $top = shift; my @l = <STDIN>;
+      for (reverse @l) { my ($m, $h) = /^([0-7]+) ([0-9a-f]*)$/ or next;
+        my $p = $h eq "" ? $top : "$top/" . pack("H*", $h); next if -l $p; chmod oct($m), $p }' "$work" 2>/dev/null
+  else
+    chmod -R u+w "$work" 2>/dev/null
+  fi
+  d_work_ro=""; d_work_modes=""
 }
 
 # d_run_limited <seconds> <stdout file> <stderr file> <devin args>...: devin in its copy with the
@@ -480,8 +523,9 @@ d_fs_names() {
 # print what was found ("a URL", "a host name", or a key's name; never a value) and return 1. Whatever
 # the TOML form (a quoted key, a table, a multi-line string, \u escapes, a key of any name), the
 # whole text is searched, escapes decoded: every "scheme://host" must be https and allowed, every
-# string that is a host name alone must be allowed, and a key ending in _url or _host must hold one
-# of those (or nothing). A file that cannot be read is not ok.
+# string shaped like a server without a scheme (a host name, an IP address, host:port, host/path)
+# must be allowed, and a key whose name ends in url, uri, host, server, endpoint, addr, address,
+# domain, base, or origin must hold one of those (or nothing). A file that cannot be read is not ok.
 d_cred_servers() {
   perl -e '
     open(my $f, "<", shift) or do { print "the file"; exit 1 };
@@ -494,16 +538,27 @@ d_cred_servers() {
       my ($sch, $h) = ($1, $2); $h =~ s/^[^@]*@//;
       unless (lc($sch) eq "https" && $okhost->($h)) { print "a URL"; exit 1 }
     }
-    my $domain = qr/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\.?(?::[0-9]+)?$/;
+    # The host of a value shaped like a server without a scheme, each with an optional port and path:
+    # an IP address ([v6] or dotted v4), a domain name, or a single name with a port (localhost:8080).
+    # An IP address is never allowed.
+    my $hostpart = sub { my $v = shift;
+      return $1 if $v =~ m{^(\[[0-9a-fA-F:.]+\])(?::[0-9]+)?(?:/\S*)?$};
+      return $1 if $v =~ m{^([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?::[0-9]+)?(?:/\S*)?$};
+      return $1 if $v =~ m{^([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\.?)(?::[0-9]+)?(?:/\S*)?$};
+      return $1 if $v =~ m{^([a-z0-9-]+):[0-9]+(?:/\S*)?$};
+      return undef };
     while ($t =~ m{"""(.*?)"""|\x27\x27\x27(.*?)\x27\x27\x27|"((?:\\.|[^"\\\n])*)"|\x27([^\x27\n]*)\x27}gs) {
       my $v = defined $1 ? $1 : defined $2 ? $2 : defined $3 ? $3 : $4; $v =~ s/^\s+|\s+$//g;
-      if ($v =~ $domain && !$okhost->($v)) { print "a host name"; exit 1 }
+      my $h = $hostpart->($v);
+      if (defined $h && !$okhost->($h)) { print "a host name"; exit 1 }
     }
-    while ($t =~ /^\s*"?([A-Za-z0-9_-]*(?:url|host))"?\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27)/gim) {
+    # A key whose name says it holds a server must hold an allowed one (or nothing), whatever its form.
+    while ($t =~ /^\s*"?([A-Za-z0-9_-]*(?:url|uri|host|server|endpoint|addr|address|domain|base|origin))"?\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27)/gim) {
       my ($k, $v) = ($1, defined $2 ? $2 : $3); $v =~ s/^\s+|\s+$//g;
       next if $v eq "";
       next if $v =~ m{^https://([^/?#]+)}i && $okhost->($1);
-      next if $v =~ $domain && $okhost->($v);
+      my $h = $hostpart->($v);
+      next if defined $h && $okhost->($h);
       print $k; exit 1;
     }
     exit 0' "$1"
@@ -691,7 +746,9 @@ $(d_cred_values "$d_cred")"
   # down (the owner can undo them), so the manifest after the run is what decides. The codex
   # fallback's whole input, $work (its copy and the prompt it reads on stdin), is read-only and
   # checked the same way: a judge that reached it would steer codex. Nothing is added to $work during
-  # the run; the reply is written there after the check.
+  # the run; the reply is written there after the check. Each file's own mode is kept to give back
+  # (a candidate's read-only file stays read-only for codex).
+  d_work_modes="$(d_modes_save "$work")" || d_work_modes=""
   d_work_ro=1
   chmod -R a-w "$d_ws" "$work" || die "cannot make devin's workspace read-only" 1
   vetdd_devin_manifest "$d_ws" > "$d_root/manifest.before" 2>/dev/null || rm -f "$d_root/manifest.before"
@@ -728,6 +785,12 @@ $(d_cred_values "$d_cred")"
     d_log_checked "devin auth status" "$d_root/auth.out"
     d_log_checked "devin auth status (stderr)" "$d_root/auth.err"
     fallback_reason="devin is not logged in (\`devin auth status\` exited $d_rc; its output is in the judge log when it holds nothing secret); run \`devin auth login\`"
+    return 1
+  fi
+  # An organisation's account can require plugins that load when the judge's session starts, which
+  # the plugin list below cannot rule out: devin judges only on a personal account.
+  if ! vetdd_devin_personal_account "$d_root/auth.out"; then
+    fallback_reason="devin is logged in to an organisation's account, or \`devin auth status\` does not say it is a personal one (Tier: Devin Free, Trial, or Pro, with Enterprise: no); an organisation can require plugins that load when the judge starts, so devin is not used"
     return 1
   fi
   # A plugin the organisation requires is loaded whatever read_config_from says, and its hooks are
@@ -771,7 +834,7 @@ $(d_cred_values "$d_cred")"
   printf 'devin exit: %s\n' "$d_rc" >> "$log"
   vetdd_devin_manifest "$d_ws" > "$d_root/manifest.after" 2>/dev/null || rm -f "$d_root/manifest.after"
   d_check_work
-  chmod -R u+w "$work" 2>/dev/null; d_work_ro=""
+  d_work_restore
   # The directories above the copy once more: a setting that appeared while devin judged (a shared
   # TMPDIR) may have been read, and its hooks may have run. Stop rather than fall back.
   d_why="$(d_refuse_workspace)"

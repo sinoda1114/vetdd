@@ -606,3 +606,12 @@ printf 'next: %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> -
 for a in ${allow_out[@]+"${allow_out[@]}"}; do printf ' --allow-secrets %q' "$a"; done
 for a in ${awords_out[@]+"${awords_out[@]}"}; do printf ' --allow-words %q' "$a"; done
 printf '\n'
+# Where the input goes is SKILL.md Q4's answer, which this script cannot read: the command above is
+# the default (Devin, with codex when Devin cannot start). Name the narrower choices next to it.
+fb_model="$("$here/models.sh" judge-fallback 2>/dev/null)" || fb_model=gpt-6.2-sol
+judge_model="$("$here/models.sh" judge 2>/dev/null)" || judge_model=""
+printf 'judge-layout.sh: if Q4 authorized only OpenAI, add --model %s to it' "$fb_model"
+case "$judge_model" in
+  [sS][wW][eE]-*) printf '; if only Cognition, run it as VETDD_JUDGE_FALLBACK=none %q ... --model %s' "$here/judge.sh" "$judge_model" ;;
+esac
+printf '\n'

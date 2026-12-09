@@ -1189,3 +1189,10 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [[ "$output" == *"due/sub"*"cannot be read"* ]] || { echo "$output"; false; }
   [ ! -e "$OUT" ]
 }
+
+@test "r20: the printed next step names the judge choice Q4 decides (only OpenAI: --model; only Cognition: VETDD_JUDGE_FALLBACK=none)" {
+  run env -u VETDD_MODEL_JUDGE -u VETDD_MODEL_JUDGE_FALLBACK "$SCRIPTS/judge-layout.sh" --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s1
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"only OpenAI"*"--model gpt-6.2-sol"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"only Cognition"*"VETDD_JUDGE_FALLBACK=none"*"--model swe-2-1-high"* ]] || { echo "$output"; false; }
+}

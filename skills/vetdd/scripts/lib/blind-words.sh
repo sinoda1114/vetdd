@@ -8,8 +8,10 @@ VETDD_FORBIDDEN_WORDS="eval test judge experiment rubric score compare benchmark
 # so no part of the name (-1-high) is left to tell the version or the setting. swe- matches only
 # in a model id's shape (swe_id below, dotted too: SWE-2.1; before a file extension or a suffix too:
 # swe-2-1-high.log, swe-2-1-high_report.md, swe-1.5-preview; and swe-grep): SWE-bench, a product
-# name, and SWE-1234 or SWE-42-fix-login, issue keys, are left as written.
-VETDD_MODEL_WORDS="claude opus sonnet haiku fable codex gpt- grok anthropic openai swe-"
+# name, and SWE-1234 or SWE-42-fix-login, issue keys, are left as written. devin, cognition, and
+# windsurf name the default judge's tool and maker as codex and openai name the fallback's; a product
+# that uses one passes it with --allow-words <glob>:<word>.
+VETDD_MODEL_WORDS="claude opus sonnet haiku fable codex gpt- grok anthropic openai swe- devin cognition windsurf"
 # Words that reveal a candidate's origin or the expected outcome to the judge (principle 6).
 # The judge knows it is judging, so the evaluation words above are not hidden from it.
 VETDD_ORIGIN_WORDS="variant baseline winner"

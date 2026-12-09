@@ -41,11 +41,27 @@ vetdd_last_json_object() {
     # the last JSON-like array that closes but does not parse ends. An object inside either is one of
     # its elements, never a reply of its own. JSON-like: "[" then one whole JSON value followed by ",",
     # "]", or the end of the text (an element, or one cut off right after it). Prose is not: "[reading files", "[3 files]", or a quote that
-    # never closes where it should ("Scores ["c1 is 2]" runs on into the next line).
+    # never closes where it should ("Scores ["c1 is 2]" runs on into the next line). A first element
+    # that is an object closes like one but need not parse ([{"a":1,}, {...}]): its braces decide.
     my $inarr = $n + 1; my $arrend = -1;
+    my $objend = sub {
+      my ($q) = @_; my ($d, $ins, $esc) = (0, 0, 0); my $lim = $q + (1 << 18); $lim = $n if $lim > $n;
+      for (my $k = $q; $k < $lim; $k++) {
+        exit 1 if ++$walked > 20_000_000;
+        my $ch = substr($s, $k, 1);
+        if ($ins) { if ($esc) { $esc = 0 } elsif ($ch eq "\\") { $esc = 1 } elsif ($ch eq "\"") { $ins = 0 } next }
+        if ($ch eq "\"") { $ins = 1 } elsif ($ch eq "{" || $ch eq "[") { $d++ }
+        elsif ($ch eq "}" || $ch eq "]") { $d--; return $k + 1 if $d == 0 }
+      }
+      return -1 };
     my $jsonlike = sub {
       my $p = $_[0];
       return 0 unless substr($s, $p, 64) =~ /^\[\s*(?:[\[{"0-9-]|true\b|false\b|null\b)/;
+      if (substr($s, $p, 64) =~ /^(\[\s*)\{/) {
+        my $e = $objend->($p + length $1);
+        return 0 if $e < 0;
+        my $tail = substr($s, $e, 4096);
+        return $tail =~ /^\s*[,\]]/ || ($e + length($tail) >= $n && $tail =~ /^\s*\z/) }
       my $win = substr($s, $p + 1, 1 << 18);
       $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);
       my ($v, $used) = eval { JSON::PP->new->allow_nonref->decode_prefix($win) };

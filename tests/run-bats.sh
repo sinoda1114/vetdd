@@ -5,7 +5,8 @@
 # first that passes the check: the caller's TMPDIR, the user's own temporary directory on macOS, or
 # XDG_RUNTIME_DIR; never one under the user's real home (judge.sh refuses a devin there, and the
 # fake devin lives under TMPDIR). With none, the suite still runs in the caller's TMPDIR (or /tmp),
-# and VETDD_NO_PRIVATE_TMP (the reason) tells the tests that need the Devin judge to skip.
+# and RUNBATS_NO_PRIVATE_TMP (the reason) tells the tests that need the Devin judge to skip. Its
+# name does not start with VETDD_: evidence.sh records every VETDD_ name it sees.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/helpers/private-tmp.bash"
@@ -30,13 +31,13 @@ for c in "${TMPDIR:-}" "$darwin" "${XDG_RUNTIME_DIR:-}"; do
 done
 if [ -z "$base" ]; then
   base="$(cd "${TMPDIR:-/tmp}" && pwd -P)" || { printf 'tests/run-bats.sh: cannot enter %s\n' "${TMPDIR:-/tmp}" >&2; exit 1; }
-  export VETDD_NO_PRIVATE_TMP="no private temporary directory: ${why:-none found}"
-  printf 'tests/run-bats.sh: WARN: %s; the tests that need the Devin judge are skipped\n' "$VETDD_NO_PRIVATE_TMP" >&2
+  export RUNBATS_NO_PRIVATE_TMP="no private temporary directory: ${why:-none found}"
+  printf 'tests/run-bats.sh: WARN: %s; the tests that need the Devin judge are skipped\n' "$RUNBATS_NO_PRIVATE_TMP" >&2
 fi
-# VETDD_RUN_BATS_DRY=1: print the base it chose (and VETDD_NO_PRIVATE_TMP when set) and stop.
+# VETDD_RUN_BATS_DRY=1: print the base it chose (and RUNBATS_NO_PRIVATE_TMP when set) and stop.
 if [ -n "${VETDD_RUN_BATS_DRY:-}" ]; then
   printf '%s\n' "$base"
-  [ -z "${VETDD_NO_PRIVATE_TMP:-}" ] || printf 'VETDD_NO_PRIVATE_TMP=%s\n' "$VETDD_NO_PRIVATE_TMP"
+  [ -z "${RUNBATS_NO_PRIVATE_TMP:-}" ] || printf 'RUNBATS_NO_PRIVATE_TMP=%s\n' "$RUNBATS_NO_PRIVATE_TMP"
   exit 0
 fi
 t="$(mktemp -d "$base/vetdd-bats.XXXXXX")" || exit 1

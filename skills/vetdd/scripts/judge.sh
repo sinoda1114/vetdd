@@ -373,15 +373,16 @@ keep_login() {
 # into a directory being removed or into the next run's log. INT and TERM exit through the EXIT trap.
 # Every name the cleanup reads is set here, before the traps: a value from the caller's environment
 # (jdir=...) never names a directory the cleanup changes.
-priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
+priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; d_work_modes=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 # The names the login checks read (vetdd_login_values) too: a caller's exported user_home or d_cred
 # never decides which logins a reply is checked against.
 user_home=""; jhome=""; d_judged=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
 cleanup() {
   vetdd_devin_remove
   [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }
-  # The judge input was read-only only while devin ran; vetdd_devin_remove gave the write bit back.
-  [ -z "$work" ] || rm -rf "$work"
+  # The judge input was read-only only while devin ran; vetdd_devin_remove gave each file its own
+  # mode back, which may lack the write bit (a candidate's read-only folder): add it to remove them.
+  [ -z "$work" ] || { chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; }
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -414,6 +415,46 @@ bad += [k for k in ("openai_base_url", "chatgpt_base_url", "forced_chatgpt_works
 if bad:
     print("sets " + ", ".join(bad)); sys.exit(1)
 ' "$2" 2>/dev/null
+}
+
+# codex_skills_off <config.toml>: the -c value that keeps off the skills the file turns off
+# (skills.config entries with enabled = false, under the profile it selects too), each by its name
+# or path; nothing when there are none or no file. Returns 1 when the file is there but cannot be read
+# (codex_config_refusal has found a python by then, or refused).
+codex_skills_off() {
+  local py="" c
+  [ -e "$1" ] || return 0
+  for c in python3.14 python3.13 python3.12 python3.11 python3; do
+    command -v "$c" > /dev/null 2>&1 && "$c" -I -c 'import tomllib' > /dev/null 2>&1 && { py="$c"; break; }
+  done
+  [ -n "$py" ] || return 1
+  "$py" -I -c '
+import sys, json, tomllib
+try:
+    with open(sys.argv[1], "rb") as f:
+        c = tomllib.load(f)
+except Exception:
+    sys.exit(1)
+lists = [c]
+prof = c.get("profile")
+if isinstance(prof, str) and isinstance(c.get("profiles"), dict) and isinstance(c["profiles"].get(prof), dict):
+    lists.append(c["profiles"][prof])
+out = []
+for t in lists:
+    sk = t.get("skills")
+    cfg = sk.get("config") if isinstance(sk, dict) else None
+    for e in cfg if isinstance(cfg, list) else []:
+        if not isinstance(e, dict) or e.get("enabled") is not False:
+            continue
+        # json.dumps writes ASCII with \\uXXXX escapes, which TOML reads the same way.
+        keys = ["%s = %s" % (k, json.dumps(e[k])) for k in ("name", "path") if isinstance(e.get(k), str)]
+        if keys:
+            item = "{" + ", ".join(keys + ["enabled = false"]) + "}"
+            if item not in out:
+                out.append(item)
+if out:
+    print("skills.config=[" + ", ".join(out) + "]")
+' "$1" 2>/dev/null
 }
 
 # codex_config_refusal <codex home>: print why codex must not run and return 1, or return 0. The
@@ -514,7 +555,7 @@ $(vetdd_codex_values "$user_home/auth.json")"
   esac
   # The flags (codex 0.159 and later) are checked on the codex that runs, so an older one stops here, not in exec.
   help="$(codex_private exec --help < /dev/null 2>/dev/null)"; missing=""
-  for f in --ephemeral --ignore-user-config --ignore-rules; do
+  for f in --ephemeral --ignore-user-config --ignore-rules --disable; do
     printf '%s\n' "$help" | grep -qe "$f" || missing="$missing $f"
   done
   [ -z "$missing" ] \
@@ -682,9 +723,15 @@ if [ "$engine" = codex ]; then
   # HOME is the private, empty home: codex finds personal skills under ~/.agents/skills. The judge's shell
   # gets the core variables only (HOME, PATH, USER, ...): CODEX_HOME and the caller's own stay out.
   # The -c keys are read, not ignored: codex 0.159.1 refuses an unknown value of each (measured).
+  # --disable apps: codex 0.171.0 offers ChatGPT's connected tools (mcp__codex_apps__: mail, GitHub,
+  # Drive, ...) even with --ignore-user-config and a read-only sandbox, and codex itself calls them,
+  # outside the sandbox and the network limits; with it, none is offered (measured 2026-12-09).
+  # The skills the user turned off in their config.toml stay off: --ignore-user-config drops that list.
+  skills_off="$(codex_skills_off "$user_home/config.toml")" \
+    || die "codex is not run: the skills turned off in $user_home/config.toml cannot be read" 3
   codex_private exec -s read-only -C "$jdir" -m "$model" -c "model_reasoning_effort=\"$effort\"" \
-    --ephemeral --ignore-user-config --ignore-rules -c 'notify=[]' -c project_doc_max_bytes=0 -c 'web_search="disabled"' -c 'shell_environment_policy.inherit="core"' \
-    -c 'cli_auth_credentials_store="file"' \
+    --ephemeral --ignore-user-config --ignore-rules --disable apps -c 'notify=[]' -c project_doc_max_bytes=0 -c 'web_search="disabled"' -c 'shell_environment_policy.inherit="core"' \
+    -c 'cli_auth_credentials_store="file"' ${skills_off:+-c "$skills_off"} \
     --skip-git-repo-check --output-schema "$skill/schemas/verdict.schema.json" -o "$work/reply.json" \
     < "$work/prompt.txt" > "$work/codex.out" 2>&1
   rc=$?
