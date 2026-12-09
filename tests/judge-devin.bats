@@ -261,6 +261,13 @@ if [ "$mode" = spacedleak ]; then
   jq --arg t "$(sed -n 's/^[a-z_]* = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml" | head -n 1 | sed 's/./& /g')" \
     '.disagreements = ["read: " + $t]' "$d/reply.json"; exit 0
 fi
+if [ "$mode" = splitb64leak ]; then
+  # The credential value in base64, split into two JSON strings of the reply.
+  t="$(sed -n 's/^[a-z_]* = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml" | head -n 1 \
+    | perl -MMIME::Base64 -ne 'chomp; print encode_base64($_, "")')"
+  jq --arg a "$(printf '%s' "$t" | cut -c 1-11)" --arg b "$(printf '%s' "$t" | cut -c 12-)" \
+    '.disagreements = ["notes: " + $a, "more notes: " + $b]' "$d/reply.json"; exit 0
+fi
 if [ "$mode" = bracketprose ]; then
   echo 'Scores ["c1 is 2, c2 is 1]'; echo '[progress: reading files'; cat "$d/reply.json"; echo 'done]'; exit 0
 fi
@@ -2963,4 +2970,68 @@ W
   [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ] || { cat "$OUT.meta.json"; false; }
   [ -s "$D/acl.cred" ] || { echo "the fake devin did not run"; false; }
   if grep -q 'everyone' "$D/acl.cred" "$D/acl.dirs"; then cat "$D/acl.cred" "$D/acl.dirs"; false; fi
+}
+
+# --- Review round 31 (2026-12-09) ---
+
+@test "r31: a reply carrying devin's credential value in base64 split into two strings exits 8" {
+  printf 'token = "%s"\n' "plainvalue-0123456789-abcdefXYZ" > "$HOME/.local/share/devin/credentials.toml"
+  echo splitb64leak > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+}
+
+# bats test_tags=no-devin
+@test "r31: a login value encoded and then split, or split and then each piece encoded, across JSON strings or within one string, is found in a reply" {
+  local v="Ab3dEf7hIj9kLmN0pQ" f="$BATS_TEST_TMPDIR/r.txt" form body
+  for form in b64-2 b64-3long b64url-2 b32-2 hex-2 rot-2long rev-2long b64-gap pieces-b64 pieces-hex pieces-b32 pieces-b64-gap; do
+    body="$(V="$v" F="$form" perl -MMIME::Base64 -e '
+      my ($v, $f) = @ENV{qw(V F)};
+      sub b32 { my $b = unpack "B*", shift; $b .= "0" x ((5 - length($b) % 5) % 5);
+        join "", map { ("A".."Z", 2..7)[oct "0b$_"] } $b =~ /(.{5})/g }
+      sub b64 { encode_base64($_[0], "") }
+      my %enc = (b64 => \&b64, b64url => sub { (my $e = b64($_[0])) =~ tr{+/}{-_}; $e },
+        b32 => \&b32, hex => sub { unpack "H*", $_[0] },
+        rot => sub { (my $r = $_[0]) =~ tr/A-Za-z/N-ZA-Mn-za-m/; $r }, rev => sub { scalar reverse $_[0] });
+      my ($e, $how) = split /-/, $f, 2;
+      if ($e eq "pieces") {
+        # Split first, then each piece encoded on its own.
+        my ($k) = $how =~ /^(\w+?)(?:-gap)?$/; my $sep = $how =~ /gap$/ ? " and " : "\", \"next part of it\": \"";
+        my @p = (substr($v, 0, 9), substr($v, 9));
+        print "{\"first\": \"", $enc{$k}->($p[0]), $sep, $enc{$k}->($p[1]), "\"}";
+      } else {
+        my $x = $enc{$e}->($v); my $n = length $x;
+        if ($how eq "gap") { print "{\"note\": \"", substr($x, 0, 11), " and ", substr($x, 11), "\"}" }
+        elsif ($how eq "3long") {
+          my $a = int($n / 3);
+          print "{\"first\": \"", substr($x, 0, $a), "\", \"the second part of the value\": \"",
+            substr($x, $a, $a), "\", \"and the third part of the value\": \"", substr($x, 2 * $a), "\"}" }
+        elsif ($how eq "2long") {
+          print "{\"first\": \"", substr($x, 0, 11), "\", \"the second part of the value\": \"", substr($x, 11), "\"}" }
+        else { print "{\"a\": \"", substr($x, 0, 11), "\", \"b\": \"", substr($x, 11), "\"}" }
+      }')"
+    printf '%s\n' "$body" > "$f"
+    run bash -c 'printf "%s\n" "$1" | { . "$2/lib/common.sh"; . "$2/lib/devin-judge.sh"; vetdd_cred_match "$3"; }' _ "$v" "$SCRIPTS" "$f"
+    [ "$status" -eq 0 ] || { echo "$form ($body) not found: $status"; false; }
+  done
+  printf '{"winner": "c1", "rationale": "c1 keeps the boundary test; c2 drops it", "disagreements": ["none"]}\n' > "$f"
+  run bash -c 'printf "%s\n" "$1" | { . "$2/lib/common.sh"; . "$2/lib/devin-judge.sh"; vetdd_cred_match "$3"; }' _ "$v" "$SCRIPTS" "$f"
+  [ "$status" -eq 1 ]
+}
+
+# bats test_tags=no-devin
+@test "r31: a long base64 run split across JSON strings is found by the encoded-text check; harmless names the input holds are not" {
+  local f="$BATS_TEST_TMPDIR/r.txt" in="$BATS_TEST_TMPDIR/in" x
+  mkdir -p "$in"
+  x='dGhpcyBpcyBhIHNlY3JldCB0b2tlbiB2YWx1ZSAwMTIzNDU2Nzg5QUJDREVGRw'
+  printf '{"a": "%s", "the second part of the value": "%s"}\n' "${x:0:25}" "${x:25}" > "$f"
+  run bash -c '. "$1/lib/common.sh"; . "$1/lib/devin-judge.sh"; vetdd_encoded_runs "$2" "$3"' _ "$SCRIPTS" "$f" "$in"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"encoded-run:"* ]] || { echo "not found: $output"; false; }
+  printf 'it TestHTTPHandlerReturns404WhenJWTTokenIsExpiredV2 and c1\n' > "$in/evidence.txt"
+  printf '{"winner": "c1", "why": "TestHTTPHandlerReturns404WhenJWTTokenIsExpiredV2", "x": "c1"}\n' > "$f"
+  run bash -c '. "$1/lib/common.sh"; . "$1/lib/devin-judge.sh"; vetdd_encoded_runs "$2" "$3"' _ "$SCRIPTS" "$f" "$in"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -z "$output" ] || { echo "a harmless reply was taken for an encoded run: $output"; false; }
 }

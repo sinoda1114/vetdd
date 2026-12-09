@@ -370,8 +370,13 @@ d_run_limited() {
 # decoded first. A value of 12 bytes or more is also looked for reversed, in ROT13, in hex (either
 # case), and in base64 (standard and URL-safe) and base32 at any byte offset (the characters that
 # depend only on the value), and with up to 7 characters put between each two of its own (spread
-# apart, or split into pieces across the reply's strings). Other encodings are not found (see
-# README). Returns
+# apart, or split into pieces across the reply's strings), in each of those forms. A value split
+# into pieces is found in order however long the text between them is, when each piece sits in a
+# JSON string of its own (the string values are also read joined, keys left out) or is a run of 8 or
+# more of the letters, digits, and "+/=_-" an encoding uses (such runs are also read joined, shorter
+# words between left out); and when each piece was encoded on its own, those runs are also read
+# decoded from base64, base32, and hex, and joined. Pieces out of order, pieces under 8 characters
+# with more than 7 others between, and other encodings are not found (see README). Returns
 # 0 on a match, 1 on none, and 2 when the check cannot run (no value given, <file> unreadable): a
 # caller treats 2 as a match, never as none. The values stay in memory, never in a file.
 vetdd_cred_match() {
@@ -387,11 +392,12 @@ vetdd_cred_match() {
     # between each two (a value with characters put between its own). Every position a prefix of the
     # value can end at is kept, one byte per position of text (\x01 reachable), so a later match of
     # a character that leads on is found where an earlier one leads nowhere; each step is a few
-    # string operations over text (t holds letters and digits only), whatever text holds.
-    sub spread { my ($t, $x) = @_; my $n = length $t; my %m;
+    # string operations over text, whatever text holds. The masks of text are kept in %$m, shared by
+    # every value looked for in the same text.
+    sub spread { my ($t, $x, $m) = @_; my $n = length $t;
       return 0 if $n < length $x;
       my $mask = sub { my $c = shift;
-        $m{$c} //= do { (my $y = $t) =~ s/[^$c]/\x00/g; $y =~ tr/\x00/\x01/c; $y } };
+        $m->{$c} //= do { (my $y = $t) =~ s/[^\Q$c\E]/\x00/g; $y =~ tr/\x00/\x01/c; $y } };
       my $r = $mask->(substr($x, 0, 1));
       for my $k (1 .. length($x) - 1) {
         return 0 if index($r, "\x01") < 0;
@@ -405,16 +411,37 @@ vetdd_cred_match() {
     local $/; open(my $f, "<", shift) or exit 2; my $t = <$f>; $t = "" unless defined $t;
     # The text as written and with its JSON escapes decoded (t, \/, \n ...), up to three times
     # over, so a value spelled in escapes is found as the reply would be read.
-    my @texts = ($t); my $d = $t;
-    for (1 .. 3) {
-      my $e = $d;
+    sub unesc { my $e = shift;
       $e =~ s/\\u([0-9a-fA-F]{4})/my $c = hex $1; $c < 256 ? chr($c) : " "/ge;
-      $e =~ s/\\(["\\\/])/$1/g; $e =~ s/\\[bfnrt]/ /g;
-      last if $e eq $d; push @texts, $e; $d = $e;
-    }
+      $e =~ s/\\(["\\\/])/$1/g; $e =~ s/\\[bfnrt]/ /g; $e }
+    sub escapes { my @o = (shift); for (1 .. 3) { my $e = unesc($o[-1]); last if $e eq $o[-1]; push @o, $e } @o }
+    sub unb64 { (my $s = shift) =~ tr{-_}{+/}; $s =~ s/=+$//;
+      return undef if $s =~ m{[^A-Za-z0-9+/]} || length($s) % 4 == 1;
+      decode_base64($s . "=" x ((4 - length($s) % 4) % 4)) }
+    sub unb32 { (my $s = uc shift) =~ s/=+$//; return undef if $s =~ /[^A-Z2-7]/;
+      my $b = join "", map { sprintf "%05b", index("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", $_) } split //, $s;
+      pack "B*", substr($b, 0, length($b) - length($b) % 8) }
+    sub unhex { my $s = shift; $s =~ /^(?:[0-9a-fA-F]{2})+$/ ? pack("H*", $s) : undef }
+    my @texts = escapes($t);
+    # The JSON string values (a string not followed by ":"), joined with nothing between: pieces of
+    # a value written into strings of their own, whatever keys and text sit between them.
+    my @sv; while ($t =~ /"((?:[^"\\]|\\.)*)"(\s*:)?/gs) { push @sv, $1 unless defined $2 }
+    my @more = escapes(join "", @sv);
+    # Runs of 8 or more of what an encoding writes, joined with the shorter words between left out;
+    # and each run decoded on its own, joined (pieces encoded one by one).
+    my (@runs, @joined, %seen);
+    for my $s (@texts, @more) { my @r = $s =~ m{([A-Za-z0-9+/=_-]{8,})}g; push @runs, [@r]; push @joined, join "", @r }
+    push @more, @joined;
+    my @dec;
+    for my $un (\&unb64, \&unb32, \&unhex) {
+      for my $r (@runs) { push @dec, join "", grep { defined } map { $un->($_) } @$r } }
+    my @all = grep { !$seen{$_}++ } @texts, @more;
+    my @plain = grep { !$seen{$_}++ } @dec;
+    # The forms of each value: as written; lower-cased letters and digits only (with, at 12 bytes or
+    # more, reversed, ROT13, and hex); and at 12 bytes or more, base64 and base32 at any offset.
+    my @forms;
     for my $x (@vals) {
       (my $nx = lc $x) =~ s/[^a-z0-9]//g;
-      # Forms compared with the text lower-cased, letters and digits only.
       my @norm = length($nx) >= 12 ? ($nx, scalar reverse($nx)) : ();
       my (@b64, @b32);
       if (length($x) >= 12) {
@@ -427,14 +454,32 @@ vetdd_cred_match() {
         }
         push @b32, inner(\&b32, 5, $_, $x) for 0 .. 4;
       }
-      for my $s (@texts) {
-        exit 0 if index($s, $x) >= 0;
-        (my $ns = lc $s) =~ s/[^a-z0-9]//g;
-        for my $n (@norm) { exit 0 if length($n) >= 12 && index($ns, $n) >= 0 }
-        exit 0 if length($nx) >= 12 && spread($ns, $nx);
-        (my $ws = $s) =~ s/\s+//g; my $uw = uc $ws;
-        for my $n (@b64) { exit 0 if length($n) >= 12 && index($ws, $n) >= 0 }
-        for my $n (@b32) { exit 0 if length($n) >= 12 && index($uw, $n) >= 0 }
+      push @forms, { x => $x, nx => $nx, norm => [grep { length >= 12 } @norm],
+        b64 => [grep { length >= 12 } @b64], b32 => [grep { length >= 12 } @b32] };
+    }
+    # Each text is read once for every value (its masks shared by them all).
+    my $i = 0;
+    for my $s (@all) {
+      my $own = $i++ < @texts;
+      (my $ns = lc $s) =~ s/[^a-z0-9]//g;
+      (my $ws = $s) =~ s/\s+//g; my $uw = uc $ws;
+      (my $bs = $ws) =~ s{[^A-Za-z0-9+/_-]}{}g; (my $us = $uw) =~ s/[^A-Z2-7]//g;
+      my (%mn, %mb, %mu);
+      for my $v (@forms) {
+        # A value under 12 bytes is matched as written in the reply'"'"'s own text only: in the joined
+        # forms it could be made of pieces of other words.
+        exit 0 if ($own || length($v->{x}) >= 12) && index($s, $v->{x}) >= 0;
+        # Spread apart is looked for in the text of the reply itself: the joined forms took out what
+        # sat between the pieces.
+        for my $n (@{$v->{norm}}) { exit 0 if index($ns, $n) >= 0 || ($own && spread($ns, $n, \%mn)) }
+        for my $n (@{$v->{b64}}) { exit 0 if index($ws, $n) >= 0 || ($own && spread($bs, $n, \%mb)) }
+        for my $n (@{$v->{b32}}) { exit 0 if index($uw, $n) >= 0 || ($own && spread($us, $n, \%mu)) }
+      }
+    }
+    for my $s (@plain) {
+      (my $ns = lc $s) =~ s/[^a-z0-9]//g;
+      for my $v (grep { length($_->{nx}) >= 12 } @forms) {
+        exit 0 if index($s, $v->{x}) >= 0 || index($ns, $v->{nx}) >= 0;
       }
     }
     exit 1' "$1"
@@ -483,13 +528,42 @@ d_has_cred() {
 # "/", "_", and "-" end a run, so a path or an identifier with separators passes too.
 # With <path>... after <file>, a run found as written in one of them (the judge's input: a test name
 # with acronyms such as TestHTTPHandlerReturns404WhenJWTTokenIsExpiredV2 that the evidence quotes) is
-# no secret read outside the copy and is left out. The run itself is never printed.
+# no secret read outside the copy and is left out. A run split into pieces is found too: runs of 8
+# or more of those letters, read in order and joined (2 to 8 of them, whatever text sits between),
+# that make such a run; it is left out when each piece with upper case in it, other than a word
+# (Word, WORD), is found as written in <path>.... Pieces under 8 characters, pieces out of order, and
+# other encodings are not found (see README). The run itself is never printed.
 vetdd_encoded_runs() (
   set -o pipefail
   f="$1"; shift
-  perl -ne 'while (/([A-Za-z0-9+]{40,}={0,2})/g) { my $x = $1; my $u = () = $x =~ /[A-Z]/g;
-    print "$x\n" if $x =~ /[a-z]/ && $x =~ /[0-9]/ && $u >= 0.25 * length($x) }' "$f" \
+  perl -0777 -ne '
+    sub shaped { my $x = shift; my $u = () = $x =~ /[A-Z]/g;
+      $x =~ /[a-z]/ && $x =~ /[0-9]/ && $u >= 0.25 * length($x) }
+    while (/([A-Za-z0-9+]{40,}={0,2})/g) { print "$1\n" if shaped($1) }
+    # Pieces joined: from each piece, the fewest that make a shaped run of 40 or more; the next
+    # look starts after them. Only the pieces a secret would leave are named for the input check.
+    my @p = /([A-Za-z0-9+]{8,}={0,2})/g;
+    for (my $i = 0; $i < @p; $i++) {
+      for my $j ($i + 1 .. ($i + 7 < $#p ? $i + 7 : $#p)) {
+        my $x = join "", @p[$i .. $j];
+        next unless length($x) >= 40 && shaped($x);
+        my @s = grep { /[A-Z]/ && !/^[A-Z]?[a-z]+$/ && !/^[A-Z]+$/ } @p[$i .. $j];
+        print join("\t", "J", length($x), @s), "\n" if @s;
+        $i = $j; last;
+      }
+    }' "$f" \
     | while IFS= read -r r; do
+        if [ "${r%%$'\t'*}" = J ]; then
+          # Joined pieces: a secret unless each piece is in the input (one grep each, on stdin).
+          IFS=$'\t' read -r -a parts <<< "$r"
+          k=2; seen=1
+          while [ "$k" -lt "${#parts[@]}" ]; do
+            { [ $# -gt 0 ] && printf '%s\n' "${parts[$k]}" | grep -rqF -f /dev/stdin -- "$@" 2>/dev/null; } || { seen=0; break; }
+            k=$((k + 1))
+          done
+          [ "$seen" -eq 1 ] || printf 'encoded-run: %s characters, in pieces\n' "${parts[1]}"
+          continue
+        fi
         # The run goes to grep on stdin (-f /dev/stdin), never as an argument other users could read.
         [ $# -gt 0 ] && printf '%s\n' "$r" | grep -rqF -f /dev/stdin -- "$@" 2>/dev/null && continue
         printf 'encoded-run: %s characters\n' "${#r}"
