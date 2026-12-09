@@ -10,8 +10,10 @@ load helpers/eval_fixtures
 
 setup() {
   # tests/run-bats.sh found no temporary directory that only the user can write: judge.sh would not
-  # start devin under it, so these tests cannot run (the rest of the suite does).
-  [ -z "${RUNBATS_NO_PRIVATE_TMP:-}" ] || skip "$RUNBATS_NO_PRIVATE_TMP"
+  # start devin under it, so the tests that start a judge cannot run (the rest of the suite does).
+  # A test that starts none carries the tag no-devin (one comment line above it) and still runs.
+  [ -z "${RUNBATS_NO_PRIVATE_TMP:-}" ] || [[ " ${BATS_TEST_TAGS[*]:-} " == *" no-devin "* ]] \
+    || skip "$RUNBATS_NO_PRIVATE_TMP"
   isolate_git
   # judge.sh reads every .codex/config.toml from the working directory up: not the developer's own.
   cd "$BATS_TEST_TMPDIR"
@@ -423,6 +425,7 @@ expect_fallback() {
   grep -q 'devin progress line' "$LOG"
 }
 
+# bats test_tags=no-devin
 @test "the last top-level object wins, never a nested one" {
   source "$SCRIPTS/lib/json-extract.sh"
   printf 'first {"a": 1}\nthen a stray { brace\n{\n  "b": {"c": [1, {"d": "}"}]},\n  "e": "x\\"}"\n}\ntrailing\n' > "$BATS_TEST_TMPDIR/noisy.txt"
@@ -725,6 +728,7 @@ JSONC
   [ "$(jq -S . "$OUT")" = "$(jq -S . "$D/reply.json")" ]
 }
 
+# bats test_tags=no-devin
 @test "r1: an object nested in an array is never a candidate of vetdd_last_json_object" {
   source "$SCRIPTS/lib/json-extract.sh"
   printf '{"v": 1}\n[{"w": 2}]\n' > "$BATS_TEST_TMPDIR/arr.txt"
@@ -746,6 +750,7 @@ JSONC
   if kill -0 "$(cat "$D/seen.pid")" 2>/dev/null; then kill -KILL "$(cat "$D/seen.pid")"; false; fi
 }
 
+# bats test_tags=no-devin
 @test "r1: models.sh and lib/devin-judge.sh tell a Devin model the same way" {
   source "$SCRIPTS/lib/devin-judge.sh"
   local v lib m
@@ -864,6 +869,7 @@ JSONC
   [ "$status" -eq 2 ] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r2: the manifest walks with lstat and never runs git in the copy" {
   grep -q 'lstat' "$SCRIPTS/lib/devin-judge.sh"
   ! grep -n 'git[^a-z_]' "$SCRIPTS/lib/devin-judge.sh" | grep -v 'vetdd_git_isolated\|^[0-9]*:#\|\.git\b' | grep -q 'd_ws' || false
@@ -973,6 +979,7 @@ JSONC
   [ "$(jq -r '.devin_version' "$OUT.meta.json")" = "devin 3000.16.16 (fake)" ]
 }
 
+# bats test_tags=no-devin
 @test "r3: a hostile output of closed but invalid nested brackets is given up on quickly" {
   source "$SCRIPTS/lib/json-extract.sh"
   perl -e 'print "[" x 100000, "x", "]" x 100000, "\n"' > "$BATS_TEST_TMPDIR/hostile.txt"
@@ -1023,6 +1030,7 @@ JSONC
   [ "$m" = "dr-xr-xr-x" ] || { echo "$m"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r4: output past the size limit yields no object: a cut array's elements are never the verdict" {
   source "$SCRIPTS/lib/json-extract.sh"
   { jq -c . "$D/reply.json"
@@ -1057,6 +1065,7 @@ JSONC
   [[ "$(jq -r '.fallback_reason' "$OUT.meta.json")" != *"$BATS_TEST_TMPDIR"* ]] || { jq . "$OUT.meta.json"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r5: when the credential check cannot run, devin's output is held back from the log, and d_has_cred says so (2)" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/secret-patterns.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   # No login values anywhere (the values live in memory and in the login files): nothing to check with.
@@ -1162,6 +1171,7 @@ JSONC
   [[ "$output" != *"failed too"* ]] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r6: once devin's private tree is removed, a login file placed at its old path is never written back" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/tree-hash.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   local user="$BATS_TEST_TMPDIR/user-cred.toml" old="$BATS_TEST_TMPDIR/gone/root"
@@ -1181,6 +1191,7 @@ JSONC
   expect_stop_after_run "no JSON object"
 }
 
+# bats test_tags=no-devin
 @test "r6: no KILL is sent to a process group that has no member left" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   kill() { printf '%s\n' "$*" >> "$BATS_TEST_TMPDIR/kills"; case "$1" in -0) return 1 ;; esac; return 0; }
@@ -1266,6 +1277,7 @@ JSONC
   grep -q 'the earlier judge log' "$LOG"
 }
 
+# bats test_tags=no-devin
 @test "r7: a path with a control character (a newline) is an entry the manifest cannot check" {
   . "$SCRIPTS/lib/devin-judge.sh"
   mkdir -p "$BATS_TEST_TMPDIR/m"
@@ -1411,6 +1423,7 @@ b"
   [ ! -e "$C/seen.args" ]
 }
 
+# bats test_tags=no-devin
 @test "r9: devin is started without a shell even when it gets no arguments" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   clear_caller_env() { :; }
@@ -1618,6 +1631,7 @@ folds_long_s() {
   [[ "$output" != *"shaped like a secret"* ]] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r12: an encoded run is never passed to grep as an argument" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   local real_grep; real_grep="$(command -v grep)"
@@ -1739,6 +1753,7 @@ folds_long_s() {
   done
 }
 
+# bats test_tags=no-devin
 @test "r16: the sandbox profile is refused when a root, the copy, the prompt, or HOME has a quote, a backslash, or a non-ASCII character" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   local t="$BATS_TEST_TMPDIR/u" bad n rc
@@ -1758,6 +1773,7 @@ folds_long_s() {
   done
 }
 
+# bats test_tags=no-devin
 @test "r16: the sandbox profile is refused when the writable root holds devin's copy" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   local t="$BATS_TEST_TMPDIR/u" rc=0
@@ -1773,6 +1789,7 @@ folds_long_s() {
   [ -s "$t/p.sb" ]
 }
 
+# bats test_tags=no-devin
 @test "r16: under the real sandbox-exec, the profile denies reading a file under HOME (also through /System/Volumes/Data) and allows the root" {
   [ -x /usr/bin/sandbox-exec ] || skip "no /usr/bin/sandbox-exec (not macOS)"
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
@@ -1827,6 +1844,7 @@ folds_long_s() {
   [ "$output" = "$(cd "$t" && pwd -P)" ] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r15: tests/run-bats.sh passes over a caller's TMPDIR that others can write (a shared /tmp)" {
   local t="$BATS_TEST_TMPDIR/shared"
   mkdir "$t" && chmod 1777 "$t"
@@ -1843,6 +1861,7 @@ folds_long_s() {
   [ ! -e "$OUT" ]
 }
 
+# bats test_tags=no-devin
 @test "r16: json-extract: an unclosed object after the keyed one that names a key makes no answer; one that names none does not" {
   . "$SCRIPTS/lib/json-extract.sh"
   local f="$BATS_TEST_TMPDIR/a.txt"
@@ -1874,6 +1893,7 @@ folds_long_s() {
   [ ! -e "$OUT" ]
 }
 
+# bats test_tags=no-devin
 @test "r16: a login value written reversed, in hex, in base64 or base32 (at any offset), or in ROT13 is found in a reply" {
   local v="Ab3dEf7hIj9kLmN0pQ" f="$BATS_TEST_TMPDIR/r.txt" form enc
   for form in rev hex HEX b64 b64x b64xx b32 b32x b32xxx rot; do
@@ -1895,6 +1915,7 @@ folds_long_s() {
   [ "$status" -eq 1 ]
 }
 
+# bats test_tags=no-devin
 @test "r16: tests/run-bats.sh with no private temporary directory still runs the suite, telling the Devin tests to skip" {
   local t="$BATS_TEST_TMPDIR/shared"
   mkdir "$t" && chmod 1777 "$t"
@@ -1913,6 +1934,7 @@ folds_long_s() {
   [[ "$output" != *"# skip"* ]] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r17: json-extract: an object inside a JSON array cut off before its closing bracket is no reply" {
   . "$SCRIPTS/lib/json-extract.sh"
   local f="$BATS_TEST_TMPDIR/a.txt"
@@ -1925,6 +1947,7 @@ folds_long_s() {
   [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r17: a TMPDIR outside HOME and the user's temporary folder is denied to devin's reads too" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   local t="$BATS_TEST_TMPDIR/u"
@@ -1982,6 +2005,7 @@ folds_long_s() {
   [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
 }
 
+# bats test_tags=no-devin
 @test "r18: json-extract: an object inside a JSON-like array that never closes, or that does not parse, is no reply" {
   . "$SCRIPTS/lib/json-extract.sh"
   local f="$BATS_TEST_TMPDIR/a.txt"
@@ -1996,6 +2020,7 @@ folds_long_s() {
   [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "prose: $output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r18: a login value with characters put between its own (up to 7 at a time) is found in a reply" {
   local v="Ab3dEf7hIj9kLmN0pQ" f="$BATS_TEST_TMPDIR/r.txt" enc
   for sep in 0 '-x-' 'zzzzzzz'; do
@@ -2009,6 +2034,7 @@ folds_long_s() {
   [ "$status" -eq 1 ]
 }
 
+# bats test_tags=no-devin
 @test "r18: git that stops at a file system boundary is no answer: the copy is not taken as outside a repository" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   mkdir -p "$BATS_TEST_TMPDIR/fakegit"
@@ -2019,6 +2045,7 @@ folds_long_s() {
   grep -qx 'GIT_DISCOVERY_ACROSS_FILESYSTEM=1' "$BATS_TEST_TMPDIR/git.env" || { cat "$BATS_TEST_TMPDIR/git.env"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r18: the tests' private-TMPDIR check refuses an ancestor with an ACL that lets others add entries, as judge.sh does" {
   [ "$(uname -s)" = Darwin ] || skip "macOS ACLs (chmod +a)"
   . "$BATS_TEST_DIRNAME/helpers/private-tmp.bash"
@@ -2031,6 +2058,7 @@ folds_long_s() {
   [[ "$output" == *"access control"* ]] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r18: tests/run-bats.sh does not take a base under the user's real home (the Devin judge refuses a devin there)" {
   local pw="$BATS_TEST_TMPDIR/pw"
   mkdir -m 700 "$pw" "$pw/tmp"
@@ -2056,6 +2084,7 @@ folds_long_s() {
   done
 }
 
+# bats test_tags=no-devin
 @test "r19: json-extract: a one-element array cut off right after its element is no reply" {
   . "$SCRIPTS/lib/json-extract.sh"
   local f="$BATS_TEST_TMPDIR/a.txt"
@@ -2064,6 +2093,7 @@ folds_long_s() {
   [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r19: devin under a temporary folder the sandbox denies may still read its own file, and nothing else there" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   local t="$BATS_TEST_TMPDIR/u"
@@ -2074,6 +2104,7 @@ folds_long_s() {
   if tail -n 1 "$t/p.sb" | grep -qF "(subpath \"$t/tmp/bin\")"; then cat "$t/p.sb"; false; fi
 }
 
+# bats test_tags=no-devin
 @test "r19: under the real sandbox-exec, devin's own file under a denied folder is readable and its neighbour is not" {
   [ -x /usr/bin/sandbox-exec ] || skip "no /usr/bin/sandbox-exec (not macOS)"
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
@@ -2090,6 +2121,7 @@ folds_long_s() {
   [ "$status" -ne 0 ] && [[ "$output" != *neighbour-secret* ]] || { echo "neighbour: $status $output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r19: tests/run-bats.sh without HOME does not abort; with no private base the Devin tests skip" {
   local t="$BATS_TEST_TMPDIR/shared"
   mkdir "$t" && chmod 1777 "$t"
@@ -2099,6 +2131,7 @@ folds_long_s() {
   [ ! -e "$t/.cache" ]
 }
 
+# bats test_tags=no-devin
 @test "r20: the skip reason run-bats.sh exports is not a VETDD_ name, which evidence.sh records" {
   local t="$BATS_TEST_TMPDIR/shared"
   mkdir "$t" && chmod 1777 "$t"
@@ -2109,6 +2142,7 @@ folds_long_s() {
   ! grep -q 'export VETDD_' "$BATS_TEST_DIRNAME/run-bats.sh" || false
 }
 
+# bats test_tags=no-devin
 @test "r20: json-extract: an object inside an array whose first element does not parse is no reply" {
   . "$SCRIPTS/lib/json-extract.sh"
   local f="$BATS_TEST_TMPDIR/a.txt"
@@ -2144,6 +2178,7 @@ folds_long_s() {
   [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
 }
 
+# bats test_tags=no-devin
 @test "r20: the read deny list names the firmlink paths and /.vol, and the real sandbox refuses those aliases" {
   [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/sandbox-exec ] && [ -d /System/Volumes/Data ] || skip "macOS only"
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
@@ -2236,6 +2271,7 @@ folds_long_s() {
 }
 
 # Round 22: broken inputs, one table per parser (outer, inner, array, comment, split).
+# bats test_tags=no-devin
 @test "r22: json-extract: broken inputs (an object or array that never closes, outer or inner) yield no reply from inside them" {
   . "$SCRIPTS/lib/json-extract.sh"
   local f="$BATS_TEST_TMPDIR/a.txt" row want input
@@ -2266,6 +2302,7 @@ folds_long_s() {
 TABLE
 }
 
+# bats test_tags=no-devin
 @test "r22: the login's server check skips TOML comments, but not a # inside a string" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   local f="$BATS_TEST_TMPDIR/c.toml" want input
@@ -2289,6 +2326,7 @@ no	note = 'a # b' # c\nx_url = "http://api.devin.ai"\n
 TABLE
 }
 
+# bats test_tags=no-devin
 @test "r22: a login value spread apart is found even when the first match of a character leads nowhere" {
   local v="Ab3dEf7hIj9kLmN0pQ" f="$BATS_TEST_TMPDIR/r.txt" enc
   for enc in 'abzzzzzzbz3def7hij9klmn0pq' 'ab3dzzzzzzdzef7hij9klmn0pq' 'aazzzzzzzab3def7hij9klmn0pq'; do
@@ -2369,6 +2407,7 @@ W
   [ "$status" -eq 3 ] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r22: tests/run-bats.sh does not take a TMPDIR inside a git repository" {
   local r="$BATS_TEST_TMPDIR/repo"
   mkdir -p "$r/t" && chmod 700 "$r" "$r/t"
@@ -2378,6 +2417,7 @@ W
   [[ "$(printf '%s\n' "$output" | head -n 1)" != "$(cd "$r/t" && pwd -P)" ]] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r22: json-extract: a reply with \\' in its strings (as swe-2-1-high wrote one) is read, printed as valid JSON" {
   . "$SCRIPTS/lib/json-extract.sh"
   local f="$BATS_TEST_TMPDIR/a.txt"
@@ -2408,6 +2448,7 @@ W
   [ ! -e "$D/seen.args" ] || { echo "devin judged"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r23: json-extract: an element of an array whose first element is a broken array is no reply; a broken diagnostic inside an array after the verdict keeps it" {
   . "$SCRIPTS/lib/json-extract.sh"
   local f="$BATS_TEST_TMPDIR/a.txt" want input
@@ -2428,6 +2469,7 @@ W
 TABLE
 }
 
+# bats test_tags=no-devin
 @test "r23: the login values exclude quoted keys and comments; the values are still taken" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   local f="$BATS_TEST_TMPDIR/c.toml"
@@ -2441,6 +2483,7 @@ TABLE
   [[ "$output" != *"second-quoted-part"* ]] || { echo "$output"; false; }
 }
 
+# bats test_tags=no-devin
 @test "r23: the login's server check reads hosts in any letter case and a scheme without its two slashes" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   local f="$BATS_TEST_TMPDIR/c.toml" want input
@@ -2489,4 +2532,23 @@ W
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -s "$D/seen.root_ls" ] || false
   if grep -E '^(auth|plugins|version)\.' "$D/seen.root_ls"; then false; fi
+}
+
+# bats test_tags=no-devin
+@test "r24: a directory under a broken .git file (git cannot tell) is not outside git; a plain one is" {
+  . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/gx"
+  mkdir -p "$t/broken/sub" "$t/plain/sub"
+  printf 'gitdir: /nonexistent/worktree\n' > "$t/broken/.git"
+  run vetdd_outside_git_worktree "$t/broken/sub"
+  [ "$status" -eq 1 ] || { echo "broken .git passed"; false; }
+  run vetdd_outside_git_worktree "$t/plain/sub"
+  [ "$status" -eq 0 ] || { echo "plain refused"; false; }
+}
+
+@test "r24: under RUNBATS_NO_PRIVATE_TMP the tests that start no judge still run; the ones that start one skip" {
+  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" RUNBATS_NO_PRIVATE_TMP="no private dir" "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" -f 'r22: json-extract: broken inputs|^fallback: devin is not logged in$' "$BATS_TEST_DIRNAME/judge-devin.bats"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  printf '%s\n' "$output" | grep -E '^ok [0-9]+ r22: json-extract: broken inputs' | grep -vq '# skip' || { echo "$output"; false; }
+  printf '%s\n' "$output" | grep -E '^ok [0-9]+ fallback: devin is not logged in' | grep -q '# skip' || { echo "$output"; false; }
 }

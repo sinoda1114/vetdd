@@ -22,17 +22,18 @@ vetdd_git_isolated() {
 }
 
 # vetdd_outside_git_worktree <dir>: 0 only when git says <dir> is in no repository at all ("not a git
-# repository"), having looked up to the root across file systems (macOS's /private/var is another
-# volume than /). Inside a work tree or a git directory, a search that stopped at a file system
-# boundary or mount point, and any other failure (dubious ownership, git missing), is 1: a check that
-# cannot tell refuses.
+# repository (or any of the parent directories)"), having looked up to the root across file systems
+# (macOS's /private/var is another volume than /). Inside a work tree or a git directory, a search
+# that stopped at a file system boundary or mount point, a .git it found but cannot read (a worktree's
+# .git file whose target is gone: "not a git repository: <path>", measured on git 2.54), and any
+# other failure (dubious ownership, git missing), is 1: a check that cannot tell refuses.
 vetdd_outside_git_worktree() {
   local err
   if err="$(vetdd_git_isolated -C "$1" rev-parse --is-inside-work-tree 2>&1 >/dev/null)"; then
     return 1
   fi
   case "$err" in *"mount point"*|*"filesystem boundary"*) return 1 ;; esac
-  case "$err" in *"not a git repository"*) return 0 ;; *) return 1 ;; esac
+  case "$err" in *"not a git repository (or any of the parent directories)"*) return 0 ;; *) return 1 ;; esac
 }
 
 # vetdd_abs_exe <name or path>: the absolute path of the executable file a command name or a path
