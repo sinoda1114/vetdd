@@ -403,7 +403,7 @@ keep_login() {
 priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; d_work_modes=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 # The names the login checks read (vetdd_login_values) too: a caller's exported user_home or d_cred
 # never decides which logins a reply is checked against.
-user_home=""; jhome=""; d_judged=""; d_hint=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
+user_home=""; jhome=""; d_judged=""; d_hint=""; d_cred=""; d_cred_init=""; d_cred_seen=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
 cleanup() {
   vetdd_devin_remove
   [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }

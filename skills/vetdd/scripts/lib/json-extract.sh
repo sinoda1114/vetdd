@@ -184,6 +184,9 @@ vetdd_last_json_object() {
         # the provisional verdict before it.
         elsif (ref $v eq "HASH" && defined $keyed && ($i > $inarr || $i > $inobj)
           && grep { exists $v->{$_} } @named) { $badlate = 1 }
+        # The same for an array that parses there (an inner list of a cut-off list): it is consumed
+        # whole, so an object in it that names a key or a field is looked for in its text.
+        elsif (ref $v eq "ARRAY" && defined $keyed && ($i > $inarr || $i > $inobj) && $nameskey->($span)) { $badlate = 1 }
         $i = $j + 1; next }
       $broken = $j if $c eq "{" && $j > $broken;
       $jbroken = $j if $c eq "{" && $j > $jbroken && $objlike->($i);

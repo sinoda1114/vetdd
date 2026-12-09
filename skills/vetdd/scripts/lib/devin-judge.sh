@@ -325,6 +325,10 @@ d_work_restore() {
 # to <stderr file>.
 d_run_limited() {
   d_limit="$1"; d_o="$2"; d_e="$3"; shift 3
+  # The values devin's copy holds as this run starts, kept in memory: a value a run refreshed away
+  # before a later one is still one the judge may have read (vetdd_login_values lists them).
+  d_cred_seen="$d_cred_seen
+$(d_cred_values "$d_root/data/devin/credentials.toml")"
   rm -f "$d_root/timed-out" "$d_root/too-large"
   d_t0=$SECONDS
   # Under sandbox-exec with devin's profile: devin may start no program but itself (hooks, MCP servers,
@@ -493,6 +497,7 @@ vetdd_login_values() {
   local c="${user_home:-${HOME:-/nonexistent}/.codex}/auth.json"
   [ -n "${user_home:-}" ] || [ -z "${CODEX_HOME:-}" ] || [ "${CODEX_HOME:-}" = "${jhome:-}" ] || c="$CODEX_HOME/auth.json"
   [ -z "${d_cred_init:-}" ] || printf '%s\n' "$d_cred_init"
+  [ -z "${d_cred_seen:-}" ] || printf '%s\n' "$d_cred_seen" | sed '/^$/d'
   d_cred_values "${d_cred:-${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}/devin/credentials.toml}"
   [ -z "${c_cred_init:-}" ] || printf '%s\n' "$c_cred_init"
   vetdd_codex_values "$c"

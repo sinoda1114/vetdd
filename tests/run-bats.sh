@@ -54,7 +54,11 @@ if [ -n "${VETDD_RUN_BATS_DRY:-}" ]; then
   exit 0
 fi
 t="$(mktemp -d "$base/vetdd-bats.XXXXXX")" || exit 1
-# Removed on any exit (an interrupted run too); some tests leave read-only copies in it.
-trap 'chmod -R u+w "$t" 2>/dev/null; rm -rf "$t"' EXIT
+# Removed on any exit (an interrupted run too); some tests leave read-only copies in it. Kept when
+# bats is asked to keep its own (--no-tempdir-cleanup), so what it names can still be read.
+keep=""
+for a in "$@"; do [ "$a" != --no-tempdir-cleanup ] || keep=1; done
+if [ -n "$keep" ]; then printf 'run-bats.sh: keeping %s\n' "$t" >&2
+else trap 'chmod -R u+w "$t" 2>/dev/null; rm -rf "$t"' EXIT; fi
 trap 'exit 130' INT TERM HUP
 TMPDIR="$t" "$here/../node_modules/.bin/bats" "$here" "$@"

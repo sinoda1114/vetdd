@@ -80,6 +80,8 @@ if [ "$1" = auth ] && [ "${2:-}" = status ]; then
   # A devin (or a wrapper) that writes to the codex fallback's input while it answers auth status.
   [ ! -f "$d/auth_mkdir" ] || mkdir -p "$(cat "$d/auth_mkdir")"
   [ ! -f "$d/auth_write_glob" ] || for j in $(cat "$d/auth_write_glob"); do chmod u+w "$j" "$j/rubric.md" 2>/dev/null; echo '## 9. planted' >> "$j/rubric.md"; done
+  # A token refresh while devin answers auth status: the file auth_refresh replaces devin's copy.
+  [ ! -f "$d/auth_refresh" ] || cp "$d/auth_refresh" "$XDG_DATA_HOME/devin/credentials.toml"
   if [ "$(cat "$d/auth" 2>/dev/null)" = out ]; then echo "Not logged in. Run devin auth login"; exit 1; fi
   if [ "$(cat "$d/auth" 2>/dev/null)" = leak ]; then printf 'Not logged in; stale key %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789; exit 1; fi
   echo "Logged in (via Devin)."
@@ -130,6 +132,11 @@ case "$mode" in
   credrefresh|credrefreshleak)
     # A token refresh that writes a new credentials file in place of the link.
     printf 'windsurf_api_key = "refreshed-token-0123456789"\napi_server_url = "https://server.codeium.com"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
+      && mv -f "$XDG_DATA_HOME/devin/credentials.toml.tmp" "$XDG_DATA_HOME/devin/credentials.toml" ;;
+  midleak)
+    # The judge reads its copy (refreshed during auth status), then devin refreshes it again.
+    mid="$(sed -n 's/^[a-z_]* = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml" | head -n 1)"
+    printf 'windsurf_api_key = "final-token-0123456789AB"\napi_server_url = "https://server.codeium.com"\n' > "$XDG_DATA_HOME/devin/credentials.toml.tmp" \
       && mv -f "$XDG_DATA_HOME/devin/credentials.toml.tmp" "$XDG_DATA_HOME/devin/credentials.toml" ;;
   credgarbage)
     # Something that is not a login, left in place of the link.
@@ -256,6 +263,9 @@ fi
 if [ "$mode" = credleak ] || [ "$mode" = credrefreshleak ]; then
   jq --arg t "$(sed -n 's/^[a-z_]* = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml" | head -n 1)" \
     '.disagreements = ["read: " + $t]' "$d/reply.json"; exit 0
+fi
+if [ "$mode" = midleak ]; then
+  jq --arg t "$mid" '.disagreements = ["read: " + $t]' "$d/reply.json"; exit 0
 fi
 if [ "$mode" = spacedleak ]; then
   jq --arg t "$(sed -n 's/^[a-z_]* = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml" | head -n 1 | sed 's/./& /g')" \
@@ -3076,4 +3086,44 @@ W
   printf 'Files ["a.js" "b.js" changed.\n{"eval_id":"e","labels":{}}\n' > "$f"
   VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
   [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "prose: $output"; false; }
+}
+
+# --- Review round 33 (2026-12-09) ---
+
+@test "r33: a login value devin's copy held only between two of its runs (refreshed twice) is checked too: a reply quoting it exits 8" {
+  printf 'windsurf_api_key = "middle-token-0123456789AB"\napi_server_url = "https://server.codeium.com"\n' > "$D/auth_refresh"
+  echo midleak > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+  ! grep -q 'middle-token-0123456789AB' "$LOG" || false
+}
+
+# bats test_tags=no-devin
+@test "r33: json-extract: a corrected verdict inside an array that never closes (an inner array that parses) undoes the provisional one" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  printf '{"eval_id":"e","labels":{}}\nCorrection: [[{"eval_id":"e2","labels":{}}]\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "object: $output"; false; }
+  # A closed list after the verdict that names no key leaves it the answer.
+  printf '{"eval_id":"e","labels":{}}\nNotes: [[1, 2]\n' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "notes: $output"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r33: tests/run-bats.sh keeps its temporary directory when bats is asked not to clean up (--no-tempdir-cleanup)" {
+  local c="$BATS_TEST_TMPDIR/co" base="$BATS_TEST_TMPDIR/base"
+  mkdir -p "$c/tests" "$c/node_modules/.bin" "$base" && chmod 700 "$base"
+  cp "$BATS_TEST_DIRNAME/run-bats.sh" "$c/tests/" && cp -R "$BATS_TEST_DIRNAME/helpers" "$c/tests/"
+  ln -s "$BATS_TEST_DIRNAME/../skills" "$c/skills"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$TMPDIR" > "%s/seen.tmp"\n: > "$TMPDIR/left"\n' "$BATS_TEST_TMPDIR" > "$c/node_modules/.bin/bats"
+  chmod +x "$c/node_modules/.bin/bats"
+  TMPDIR="$base" run bash "$c/tests/run-bats.sh" --no-tempdir-cleanup
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -e "$(cat "$BATS_TEST_TMPDIR/seen.tmp")/left" ] || { echo "removed: $output"; false; }
+  TMPDIR="$base" run bash "$c/tests/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -e "$(cat "$BATS_TEST_TMPDIR/seen.tmp")" ] || { echo "kept without the flag"; false; }
 }
