@@ -2793,7 +2793,7 @@ TABLE
 
 # no_devin_ran: the fake devin and the fake sandbox-exec saw nothing.
 no_devin_ran() {
-  ! compgen -G "$D/seen.*" >/dev/null || { echo "devin ran: $(ls "$D")"; return 1; }
+  if compgen -G "$D/seen.*" >/dev/null; then echo "devin ran: $(ls "$D")"; return 1; fi
   [ ! -e "$SBX/seen.sb" ] || { echo "sandbox-exec ran"; return 1; }
 }
 
@@ -2863,7 +2863,8 @@ no_devin_ran() {
   # The table writes a JSON Unicode escape (backslash, u, four hex digits) as @u and four hex digits.
   while IFS=$'\t' read -r want input; do
     printf '%s' "$input" | perl -pe 's/\\n/\n/g; s/\@u([0-9A-Fa-f]{4})/\\u$1/g' > "$f"
-    grep -q 'u00' "$f" && ! grep -q '@u' "$f" || { echo "table row not turned into escapes: $(cat "$f")"; false; }
+    grep -q 'u00' "$f" || { echo "table row not turned into escapes: $(cat "$f")"; false; }
+    if grep -q '@u' "$f"; then echo "table row not turned into escapes: $(cat "$f")"; false; fi
     VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
     if [ "$want" = 1 ]; then
       [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
