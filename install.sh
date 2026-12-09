@@ -17,8 +17,9 @@
 # to a development checkout) to ${CLAUDE_CONFIG_DIR:-~/.claude}/skills-backup/vetdd-<time> (-1 to -99,
 # then a random suffix, when taken) and put the copy in its place, moving the old one back when that fails or is
 # interrupted. Directories it creates are never writable by group or others. Neither devin nor codex is
-# required to install, but the separate judge runs on devin (logged in; checked by judge.sh, not here)
-# and falls back to codex with a file login: a missing devin, codex, or codex login is reported, not fatal.
+# required to install, but the separate judge runs on devin when Cognition is authorized (logged in;
+# checked by judge.sh, not here) and on codex with a file login otherwise or as the fallback: a missing
+# devin, codex, or codex login is reported, not fatal.
 # Exit: 0 installed or up to date; 1 a required tool is missing or a step failed (the install in
 # place is kept); 2 usage error.
 set -u
@@ -61,11 +62,12 @@ done
 [ -z "$missing" ] \
   || die "missing required tools:$missing (macOS: brew install$missing; Debian/Ubuntu: apt-get install$missing, node from nodejs.org)"
 
-# The separate judge (judge.sh) runs on devin (SWE-2.1, since 2026-12-07) and falls back to codex with a
-# file login it can lend to a private CODEX_HOME. devin's login is not checked here: `devin auth status`
-# can reach the network, and judge.sh checks it in the judge's own environment.
+# The separate judge (judge.sh) runs on devin (SWE-2.1, since 2026-12-07) when VETDD_JUDGE_PROVIDERS
+# authorizes Cognition, and on codex with a file login it can lend to a private CODEX_HOME otherwise or
+# as the fallback. devin's login is not checked here: `devin auth status` can reach the network, and
+# judge.sh checks it in the judge's own environment.
 if ! command -v devin >/dev/null 2>&1; then
-  say "WARNING: devin not found: the separate judge falls back to codex (below). Install Devin CLI and run \`devin auth login\` to judge with SWE-2.1"
+  say "WARNING: devin not found: the separate judge falls back to codex (below). Install Devin CLI and run \`devin auth login\` to judge with SWE-2.1 (with VETDD_JUDGE_PROVIDERS=cognition or cognition,openai)"
 fi
 codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
 if ! command -v codex >/dev/null 2>&1; then

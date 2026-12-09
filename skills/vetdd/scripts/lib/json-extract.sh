@@ -59,6 +59,18 @@ vetdd_last_json_object() {
     # trailing comma). Nothing inside it is a candidate, an object with all the keys included: only
     # a "{" span of prose ("{so: ...}") lets one through.
     my $jbroken = -1;
+    # $nameskey->(text): whether a quoted key in the text (a quoted string, then ":") is a key or a
+    # field. Each key is decoded as a JSON string first, so one written with escapes (w, then an
+    # escaped i, then nner) still names winner; one that does not decode is compared as written.
+    my $keyjson = JSON::PP->new->allow_nonref;
+    my $nameskey = sub {
+      my ($t) = @_; my $seen = 0;
+      while ($t =~ /"((?:[^"\\]|\\.)*)"\s*:/g) {
+        exit 1 if ++$seen > 100_000;
+        my $raw = $1; my $k = eval { $keyjson->decode("\"$raw\"") }; $k = $raw unless defined $k;
+        return 1 if grep { $k eq $_ } @named;
+      }
+      return 0 };
     my $objend = sub {
       my ($q) = @_; my ($d, $ins, $esc) = (0, 0, 0); my $lim = $q + (1 << 18); $lim = $n if $lim > $n;
       for (my $k = $q; $k < $lim; $k++) {
@@ -132,7 +144,7 @@ vetdd_last_json_object() {
         # cut off before its closing brace) is no answer either: the provisional verdict is not kept.
         if ($c eq "{" && defined $keyed && $top) {
           my $rest = substr($s, $i); $walked += length $rest; exit 1 if $walked > 20_000_000;
-          $badlate = 1 if grep { $rest =~ /"\Q$_\E"\s*:/ } @named;
+          $badlate = 1 if $nameskey->($rest);
         }
         # A JSON-like array that never closes was cut off: nothing after it is a candidate.
         $inarr = $i if $c eq "[" && $inarr > $n && $jsonlike->($i, 0);
@@ -166,7 +178,7 @@ vetdd_last_json_object() {
       $broken = $j if $c eq "{" && $j > $broken;
       $jbroken = $j if $c eq "{" && $j > $jbroken && $objlike->($i);
       $arrend = $j if $c eq "[" && $j > $arrend && $jsonlike->($i, 1);
-      $badlate = 1 if $c eq "{" && $top && defined $keyed && grep { $span =~ /"\Q$_\E"\s*:/ } @named;
+      $badlate = 1 if $c eq "{" && $top && defined $keyed && $nameskey->($span);
       $i++;
     }
     # The keys only rank the candidates: an object missing one (a verdict without labels) is still

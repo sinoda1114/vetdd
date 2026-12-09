@@ -869,3 +869,11 @@ exec /bin/mv "$@"'
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(cat "$DEST/c1/artifact/NOTES.md")" = "fixes SWE-42; judged by [redacted] and [redacted]" ] || { cat "$DEST/c1/artifact/NOTES.md"; false; }
 }
+
+@test "r29: issue keys with one number (SWE-7, SWE-42-high-priority, SWE-3-high) stay; SWE-1 and SWE-2 forms that are model names are redacted" {
+  printf 'fixes SWE-7, SWE-42-high-priority, and SWE-3-high.\n' > "$SRC/KEYS.md"
+  printf 'judged by swe-1, SWE-2, swe-1-lite, swe-2-high, swe-1.5 and swe-2-1-high.\n' > "$SRC/MODELS.md"
+  san --src "$SRC" --label c1 --dest "$DEST"
+  [ "$(cat "$DEST/c1/artifact/KEYS.md")" = 'fixes SWE-7, SWE-42-high-priority, and SWE-3-high.' ] || { cat "$DEST/c1/artifact/KEYS.md"; false; }
+  if grep -qiE 'swe-[0-9]' "$DEST/c1/artifact/MODELS.md"; then cat "$DEST/c1/artifact/MODELS.md"; false; fi
+}

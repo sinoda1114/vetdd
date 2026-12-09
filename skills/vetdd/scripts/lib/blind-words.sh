@@ -54,8 +54,10 @@ VETDD_AWK_LEAD='
     #   nothing, or a file extension (swe-2.1, swe-2-1.log);
     #   a setting, and then anything (swe-2-1-high, swe-2-1-high-fast, swe-2-1-high_report.md);
     #   with a version of two parts or more, "_" or "-" and anything (swe-1.5-preview, swe-2.1-codex).
-    # SWE-bench and issue keys (a number of three digits or more, SWE-1234; two digits alone, SWE-42;
-    # one number and words, SWE-42-fix-login) are no model id.
+    # A version of one number is a model only as SWE-1 or SWE-2, the ones Cognition has released
+    # (swe-1, swe-1-lite, swe-2-high); any other (SWE-7, SWE-42-high-priority, SWE-3-high) is an
+    # issue key. SWE-bench and issue keys (a number of three digits or more, SWE-1234; one number and
+    # words, SWE-42-fix-login) are no model id.
     function swe_id(s, p,   n, t, r, v) {
       n = p
       while (substr(s, n, 1) ~ /[a-z0-9_.-]/) n++
@@ -65,8 +67,7 @@ VETDD_AWK_LEAD='
       if (!match(t, /^swe-[0-9][0-9]?([.-][0-9][0-9]?)*/)) return 0
       v = substr(t, 5, RLENGTH - 4); r = substr(t, RLENGTH + 1)
       if (r ~ /^[0-9]/) return 0
-      # A two-digit number alone (SWE-42, SWE-42.md) is an issue key: a version alone is one digit.
-      if (v ~ /^[0-9][0-9]$/ && (r == "" || r ~ /^[.]/)) return 0
+      if (v !~ /[.-]/ && v != "1" && v != "2") return 0
       if (r == "" || r ~ /^[.][a-z][a-z0-9]*([.][a-z0-9]+)*$/) return 1
       if (r ~ /^-(lite|mini|low|medium|high|xhigh|max|fast)([._-]|$)/) return 1
       return (v ~ /[.-]/ && r ~ /^[_-]/)

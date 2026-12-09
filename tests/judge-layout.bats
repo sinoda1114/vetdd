@@ -1190,15 +1190,17 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [ ! -e "$OUT" ]
 }
 
-@test "r20: the printed next step names the judge choice Q4 decides (only OpenAI: --model; only Cognition: VETDD_JUDGE_FALLBACK=none)" {
-  run env -u VETDD_MODEL_JUDGE -u VETDD_MODEL_JUDGE_FALLBACK "$SCRIPTS/judge-layout.sh" --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s1
+@test "r20: the printed next step names the providers Q4 decides, read from VETDD_JUDGE_PROVIDERS, and the value judge.sh reads now" {
+  run env -u VETDD_MODEL_JUDGE -u VETDD_MODEL_JUDGE_FALLBACK -u VETDD_JUDGE_PROVIDERS "$SCRIPTS/judge-layout.sh" --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s1
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"only OpenAI"*"--model gpt-6.2-sol"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"only Cognition"*"VETDD_JUDGE_FALLBACK=none"*"--model swe-2-1-high"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"VETDD_JUDGE_PROVIDERS (now: openai (unset))"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"VETDD_JUDGE_PROVIDERS=cognition,openai for Devin with codex as the fallback, cognition for Devin only, or openai"* ]] || { echo "$output"; false; }
 }
 
-@test "r22: with a codex model in VETDD_MODEL_JUDGE, the only-Cognition form still names a swe- model" {
-  run bash -c '. "$1/lib/common.sh"; VETDD_MODEL_JUDGE=gpt-6.2-sol vetdd_judge_choices "$1" judge-layout.sh' _ "$SCRIPTS"
+@test "r22: the providers line shows a set value, and an invalid one as invalid" {
+  run bash -c '. "$1/lib/common.sh"; VETDD_JUDGE_PROVIDERS=openai,cognition vetdd_judge_choices "$1" judge-layout.sh' _ "$SCRIPTS"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"only Cognition"*"VETDD_JUDGE_FALLBACK=none"*"--model swe-2-1-high"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"(now: cognition,openai)"* ]] || { echo "$output"; false; }
+  run bash -c '. "$1/lib/common.sh"; VETDD_JUDGE_PROVIDERS=devin vetdd_judge_choices "$1" judge-layout.sh' _ "$SCRIPTS"
+  [[ "$output" == *"(now: invalid)"* ]] || { echo "$output"; false; }
 }

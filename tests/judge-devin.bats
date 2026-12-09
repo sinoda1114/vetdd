@@ -19,6 +19,9 @@ setup() {
   cd "$BATS_TEST_TMPDIR"
   unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT CODEX_HOME \
     XDG_CONFIG_HOME XDG_DATA_HOME VETDD_DEVIN_TIMEOUT VETDD_JUDGE_KEEP_ENV VETDD_JUDGE_FALLBACK
+  # The user authorized both providers (SKILL.md Q4), so the default judge is Devin with codex as the
+  # fallback; the r29 tests take this away.
+  export VETDD_JUDGE_PROVIDERS=cognition,openai
   make_candidates
   printf '{"c1": "alpha-lane", "c2": "beta-lane"}\n' > "$BATS_TEST_TMPDIR/run/variants.json"
   RUBRIC="$BATS_TEST_TMPDIR/rubric.md"
@@ -2772,9 +2775,155 @@ TABLE
 @test "r28: devin's sandbox denies reads in the user's whole per-user folder (C/ and 0/ beside T/) and in /private/var/tmp" {
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  local u p
-  u="$(getconf DARWIN_USER_TEMP_DIR)"; u="$(cd "$u/.." && pwd -P)"
-  for p in "$u" /private/var/tmp; do
+  local u p dirs=(/private/var/tmp)
+  # The per-user folder is macOS's (getconf DARWIN_USER_TEMP_DIR); elsewhere it has none to check.
+  if [ "$(uname -s)" = Darwin ]; then
+    u="$(getconf DARWIN_USER_TEMP_DIR)" && [ -n "$u" ] || { echo "no DARWIN_USER_TEMP_DIR on macOS"; false; }
+    u="$(cd "$u/.." && pwd -P)"
+    dirs+=("$u")
+  fi
+  for p in "${dirs[@]}"; do
     grep -qxF "(deny file-read* (subpath \"$p\"))" "$SBX/seen.sb" || { echo "$p not denied"; grep deny "$SBX/seen.sb"; false; }
   done
+}
+
+# --- Review round 29 (2026-12-09): the judge goes only to the providers Q4 authorized ---
+
+# no_devin_ran: the fake devin and the fake sandbox-exec saw nothing.
+no_devin_ran() {
+  ! compgen -G "$D/seen.*" >/dev/null || { echo "devin ran: $(ls "$D")"; return 1; }
+  [ ! -e "$SBX/seen.sb" ] || { echo "sandbox-exec ran"; return 1; }
+}
+
+@test "r29: without Cognition authorized (VETDD_JUDGE_PROVIDERS unset or openai), judge.sh with no --model never starts devin: codex judges" {
+  local p
+  for p in unset openai; do
+    rm -f "$C/seen.args" "$OUT" "$OUT.meta.json"
+    if [ "$p" = unset ]; then unset VETDD_JUDGE_PROVIDERS; else export VETDD_JUDGE_PROVIDERS="$p"; fi
+    run judge
+    [ "$status" -eq 0 ] || { echo "$p: $output"; false; }
+    no_devin_ran
+    [ "$(codex_arg -m)" = gpt-6.2-sol ] || { echo "$p: $(cat "$C/seen.args")"; false; }
+    [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = codex ]
+    [ "$(jq -r '.fallback_reason' "$OUT.meta.json")" = null ]
+  done
+}
+
+@test "r29: without Cognition authorized, a swe- model from VETDD_MODEL_JUDGE (or --model under VETDD_JUDGE_PROVIDERS=openai) is refused before anything is sent" {
+  unset VETDD_JUDGE_PROVIDERS
+  VETDD_MODEL_JUDGE=swe-2-1-high run judge
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"VETDD_JUDGE_PROVIDERS"*"cognition"* ]] || { echo "$output"; false; }
+  VETDD_JUDGE_PROVIDERS=openai run judge --model swe-2-1-high
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  no_devin_ran
+  [ ! -e "$C/seen.args" ]
+  [ ! -e "$OUT" ]
+}
+
+@test "r29: with VETDD_JUDGE_PROVIDERS unset, --model swe-2-1-high named on the command line is the user's own choice and runs Devin" {
+  unset VETDD_JUDGE_PROVIDERS
+  run judge --model swe-2-1-high
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(devin_arg --model)" = swe-2-1-high ]
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r29: with only Cognition authorized, codex never runs: the fallback defaults to none, and a codex model or VETDD_JUDGE_FALLBACK=codex is refused" {
+  export VETDD_JUDGE_PROVIDERS=cognition
+  echo out > "$D/auth"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"openai"* ]] || { echo "$output"; false; }
+  VETDD_JUDGE_FALLBACK=codex run judge
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ]
+}
+
+# bats test_tags=no-devin
+@test "r29: an invalid VETDD_JUDGE_PROVIDERS stops judge.sh (exit 2) before devin or codex starts" {
+  local p
+  for p in '' devin 'cognition,'; do
+    VETDD_JUDGE_PROVIDERS="$p" run judge
+    [ "$status" -eq 2 ] || { echo "[$p]: $output"; false; }
+  done
+  no_devin_ran
+  [ ! -e "$C/seen.args" ]
+}
+
+# bats test_tags=no-devin
+@test "r29: json-extract: a broken correction whose key is written with Unicode escapes still undoes the verdict before it" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  # The table writes a JSON Unicode escape (backslash, u, four hex digits) as @u and four hex digits.
+  while IFS=$'\t' read -r want input; do
+    printf '%s' "$input" | perl -pe 's/\\n/\n/g; s/\@u([0-9A-Fa-f]{4})/\\u$1/g' > "$f"
+    grep -q 'u00' "$f" && ! grep -q '@u' "$f" || { echo "table row not turned into escapes: $(cat "$f")"; false; }
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrected: {"w@u0069nner":"c2",}\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrected: {"@u0077inner":"c2",\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrected: {"labe@u006Cs":{},}\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\nNote: {"w@u0069de":"c2",}\n
+TABLE
+}
+
+# bats test_tags=no-devin
+@test "r29: a folder to deny that another denied folder covers is left out, so a Japanese name there does not refuse the profile; an uncovered one still does" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/u" jp rc
+  jp="$(printf '\344\273\225\344\272\213')"
+  mkdir -p "$t/root" "$t/ws" "$t/home/$jp/proj"; : > "$t/root/prompt.txt"
+  printf '#!/bin/sh\n' > "$t/devin" && chmod +x "$t/devin"
+  rc=0; vetdd_devin_sandbox_profile "$t/devin" "$t/a.sb" "$t/root" "$t/ws" "$t/root/prompt.txt" "$t/home" "" "" \
+    "$t/home/$jp/proj" /nonexistent-vetdd-r29/codex || rc=$?
+  [ "$rc" -eq 0 ] && [ -s "$t/a.sb" ] || { echo "covered: rc $rc"; false; }
+  grep -qxF "(deny file-read* (subpath \"$t/home\"))" "$t/a.sb" || { cat "$t/a.sb"; false; }
+  grep -qxF '(deny file-read* (subpath "/nonexistent-vetdd-r29/codex"))' "$t/a.sb" || { cat "$t/a.sb"; false; }
+  rc=0; vetdd_devin_sandbox_profile "$t/devin" "$t/b.sb" "$t/root" "$t/ws" "$t/root/prompt.txt" "$t/home" "" "" \
+    "/nonexistent-vetdd-r29/$jp" || rc=$?
+  [ "$rc" -eq 2 ] && [ ! -e "$t/b.sb" ] || { echo "uncovered: rc $rc"; false; }
+}
+
+@test "r29: devin's sandbox denies reads in CODEX_HOME and XDG_CONFIG_HOME outside HOME" {
+  CODEX_HOME=/nonexistent-vetdd-r29/codex XDG_CONFIG_HOME=/nonexistent-vetdd-r29/config run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+  local p
+  for p in /nonexistent-vetdd-r29/codex /nonexistent-vetdd-r29/config; do
+    grep -qxF "(deny file-read* (subpath \"$p\"))" "$SBX/seen.sb" || { echo "$p not denied"; grep deny "$SBX/seen.sb"; false; }
+  done
+}
+
+@test "r29: candidates under a folder with a Japanese name (covered by the temporary folder's rule) are still judged by devin" {
+  local jp; jp="$(printf '\344\273\225\344\272\213')"
+  mkdir -p "$BATS_TEST_TMPDIR/$jp"
+  mv "$BATS_TEST_TMPDIR/run" "$BATS_TEST_TMPDIR/$jp/run"
+  CAND="$BATS_TEST_TMPDIR/$jp/run/candidates"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ] || { cat "$OUT.meta.json"; false; }
+}
+
+@test "r29: when codex's output is held back, the failure does not say the log has its full output" {
+  perl -e 'print "x " x 600000' > "$C/say"
+  echo fail > "$C/mode"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 6 ] || { echo "$output"; false; }
+  [[ "$output" != *"full output in"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"held back"*"holds only a line saying so"* ]] || { echo "$output"; false; }
+  local log; log="$(printf '%s\n' "$output" | sed -n 's/.*, so \(.*\.log\) holds only a line saying so.*/\1/p' | head -n 1)"
+  grep -q 'codex: held back' "$log" || { echo "log [$log]"; cat "$log"; false; }
+  rm -f "$C/say"
+  run judge --model gpt-6.2-sol
+  [ "$status" -eq 6 ] || { echo "$output"; false; }
+  [[ "$output" == *"full output in"* ]] || { echo "$output"; false; }
 }

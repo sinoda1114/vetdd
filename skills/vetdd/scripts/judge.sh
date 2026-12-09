@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # Run the blinded judge (a different model family: Cognition's SWE-2.1 on Devin CLI, falling back to
 # codex) over a sanitized candidates directory.
-# Engine (2026-12-07): the default judge is swe-2-1-high on Devin CLI; a judge model whose name starts
-# with swe- (any case) runs on Devin, any other on codex. The author moved ChatGPT to a cheaper plan,
+# Engine (2026-12-07): the judge is swe-2-1-high on Devin CLI when the user authorized Cognition
+# (VETDD_JUDGE_PROVIDERS holds cognition: SKILL.md Q4; models.sh documents it), else the codex model;
+# a judge model whose name starts with swe- (any case) runs on Devin, any other on codex. The
+# providers are enforced here (exit 2 before anything is sent): a swe- model runs only when cognition
+# is authorized, or when VETDD_JUDGE_PROVIDERS is unset and --model named it on this command line (an
+# inherited VETDD_MODEL_JUDGE never does); a codex model, and the codex fallback, only when openai is
+# (unset counts as openai). Without openai the fallback defaults to none. The author moved ChatGPT to a cheaper plan,
 # SWE-2.1 is free on Devin CLI, and on the author's own benchmark (a general agent with a neutral
 # prompt) SWE-2.1 high tied GPT-6.2 Sol at finding vulnerabilities. When Devin cannot start (devin
 # missing, not logged in, a plugin installed, no sandbox profile, a workspace it must not start in),
 # judge.sh says why on stderr, removes everything of Devin's, and runs the codex judge below with
 # `models.sh judge-fallback` (gpt-6.2-sol), recording the reason in <out>.meta.json (judge_engine,
 # fallback_from, fallback_reason). The fallback sends the judge input to codex's provider as well:
-# VETDD_JUDGE_FALLBACK=none (default codex) stops the run blocked instead (exit 3), for an agreement
-# (SKILL.md Q4) that authorizes Devin's provider only; under none a judge model that runs on codex is
+# VETDD_JUDGE_FALLBACK=none (default codex when openai is authorized, else none) stops the run blocked
+# instead (exit 3), for an agreement (SKILL.md Q4) that authorizes Devin's provider only; under none a judge model that runs on codex is
 # refused (exit 2), so an inherited VETDD_MODEL_JUDGE cannot send to codex. A failure after devin ran
 # on the candidates (a nonzero exit, past VETDD_DEVIN_TIMEOUT seconds (default 1200), no output, no
 # JSON object in it, an agent step of its export on another model) stops the run (exit 3) instead: a
@@ -188,7 +193,10 @@ if [ ${#allow_words[@]} -gt 0 ]; then
       || die "$(printf '%s\n' "$err" | vetdd_printable)"
   done
 fi
+providers="$("$here/models.sh" --providers)" || die "invalid VETDD_JUDGE_PROVIDERS"
+model_named=""
 if [ -n "$model" ]; then
+  model_named=1
   model="$(VETDD_MODEL_JUDGE="$model" "$here/models.sh" judge)" || die "invalid --model"
 else
   model="$("$here/models.sh" judge)" || die "models.sh judge failed"
@@ -200,13 +208,30 @@ else
 fi
 # The engine follows the model's name (models.sh documents the rule): swe- runs on Devin, with the
 # fallback model on codex; any other name runs on codex alone.
-# VETDD_JUDGE_FALLBACK: codex (the default) sends the judge input to codex's provider when Devin cannot
+# VETDD_JUDGE_FALLBACK: codex (the default when openai is authorized) sends the judge input to codex's provider when Devin cannot
 # deliver; none stops the run blocked instead (exit 3), for an agreement (SKILL.md Q4) that authorizes
 # Devin's provider only, so with none a judge model that runs on codex (--model, VETDD_MODEL_JUDGE) is
 # refused too, whatever the environment set.
 engine=codex; fallback_model=""; devin_timeout=""
-judge_fallback="${VETDD_JUDGE_FALLBACK:-codex}"
+# The providers the user authorized (SKILL.md Q4): what Cognition and OpenAI may get. Unset is openai.
+case ",$providers," in *,cognition,*) to_cognition=1 ;; *) to_cognition="" ;; esac
+case ",$providers," in *,openai,*) to_openai=1 ;; *) to_openai="" ;; esac
+if vetdd_is_devin_model "$model" && [ -z "$to_cognition" ]; then
+  # Unset providers with --model naming a swe- model on this command line is the user's own choice of
+  # Cognition (SKILL.md Q4 before VETDD_JUDGE_PROVIDERS); anything else is not authorized.
+  if [ -n "${VETDD_JUDGE_PROVIDERS+set}" ] || [ -z "$model_named" ]; then
+    die "the judge model $model runs on Devin, which sends the judge input to Cognition, but VETDD_JUDGE_PROVIDERS ($providers$([ -n "${VETDD_JUDGE_PROVIDERS+set}" ] || printf ', as unset')) does not authorize cognition; set VETDD_JUDGE_PROVIDERS=cognition (or cognition,openai) once SKILL.md Q4 authorized it"
+  fi
+  to_cognition=1
+fi
+if ! vetdd_is_devin_model "$model" && [ -z "$to_openai" ]; then
+  die "the judge model $model runs on codex, which sends the judge input to OpenAI, but VETDD_JUDGE_PROVIDERS ($providers) does not authorize openai; pass --model with a swe- model (swe-2-1-high) or add openai once SKILL.md Q4 authorized it"
+fi
+if [ -n "$to_openai" ]; then judge_fallback="${VETDD_JUDGE_FALLBACK:-codex}"; else judge_fallback="${VETDD_JUDGE_FALLBACK:-none}"; fi
 case "$judge_fallback" in codex|none) ;; *) die "VETDD_JUDGE_FALLBACK must be codex or none (got '$(printf '%s' "$judge_fallback" | vetdd_printable)')" ;; esac
+if [ "$judge_fallback" = codex ] && [ -z "$to_openai" ]; then
+  die "VETDD_JUDGE_FALLBACK=codex sends the judge input to OpenAI when Devin cannot deliver, but VETDD_JUDGE_PROVIDERS ($providers) does not authorize openai; drop VETDD_JUDGE_FALLBACK or add openai once SKILL.md Q4 authorized it"
+fi
 if ! vetdd_is_devin_model "$model" && [ "$judge_fallback" = none ]; then
   die "VETDD_JUDGE_FALLBACK=none authorizes Devin only, but the judge model $model runs on codex; pass --model with a swe- model (swe-2-1-high) or drop VETDD_JUDGE_FALLBACK=none"
 fi
@@ -755,14 +780,17 @@ if [ "$engine" = codex ]; then
   # codex's own output goes to the log, and its tail to the terminal, only when it holds nothing
   # secret-shaped, no long base64-shaped run, and no login value (as devin's output does).
   if d_log_checked "codex" "$work/codex.out" lenient; then codex_shown=1; else codex_shown=""; fi
+  # Where codex's output is: the log holds it only when it was not held back.
+  if [ -n "$codex_shown" ]; then codex_where="full output in $log"
+  else codex_where="codex's output was held back ($d_held_why), so $log holds only a line saying so"; fi
   if [ "$rc" -ne 0 ]; then
     # Control characters stripped so the output cannot drive the terminal.
     if [ -n "$codex_shown" ]; then grep -v 'rmcp::transport' "$work/codex.out" | tail -n 5 | vetdd_printable >&2
     else printf "judge.sh: codex's output was held back from the log and the terminal (%s)\n" "$d_held_why" >&2; fi
-    die "codex exec failed (exit $rc); full output in $log. codex runs with an allowlisted environment (PATH, locale, proxy, SSL_CERT_FILE, CODEX_CA_CERTIFICATE): if it needs another variable of yours, name it in VETDD_JUDGE_KEEP_ENV" 6
+    die "codex exec failed (exit $rc); $codex_where. codex runs with an allowlisted environment (PATH, locale, proxy, SSL_CERT_FILE, CODEX_CA_CERTIFICATE): if it needs another variable of yours, name it in VETDD_JUDGE_KEEP_ENV" 6
   fi
   # A codex that exits 0 but writes no reply is a failed judge, not a reply to check for logins.
-  [ -s "$work/reply.json" ] || die "codex exited 0 but wrote no reply; full output in $log" 6
+  [ -s "$work/reply.json" ] || die "codex exited 0 but wrote no reply; $codex_where" 6
   codex_judging=""
 fi
 

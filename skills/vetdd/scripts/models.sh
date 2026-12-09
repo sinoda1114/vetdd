@@ -3,6 +3,7 @@
 #
 # Usage: models.sh <role>          prints the model for the role
 #        models.sh --list          prints every role and its model; fails if any override is invalid
+#        models.sh --providers     prints the authorized judge providers (VETDD_JUDGE_PROVIDERS)
 #
 # Roles:
 #   author        Claude subagent that writes product code and tests (Agent tool `model`)
@@ -17,12 +18,13 @@
 #
 # The judge is always a different family from the author (principle 6): SWE-2.1 is Cognition's own
 # model and the fallback is OpenAI's, so neither is Claude.
-# Since 2026-12-07 the judge is swe-2-1-high on Devin CLI, with gpt-6.2-sol on Codex as the fallback.
-# This default sends the judge input to Cognition when no --model is given, including from a command
-# written before 2026-12-07, when the default sent it to OpenAI only. Making Devin the default was the
-# maintainer's choice (Codex is now the fallback only). Whether a user agreed to Cognition is not
-# recorded anywhere this script can read, so it does not check one; SKILL.md Q4 asks the user first.
-# A user who agreed to OpenAI only keeps that with VETDD_MODEL_JUDGE=gpt-6.2-sol.
+# The judge's default follows the providers the user authorized (SKILL.md Q4), read from
+# VETDD_JUDGE_PROVIDERS: a comma-separated list of cognition and openai. With cognition in it the
+# judge is swe-2-1-high on Devin CLI (gpt-6.2-sol on Codex the fallback when openai is in it too);
+# without it, or unset, the judge is the judge-fallback model on Codex, so a command written before
+# Devin became the judge (2026-12-07) still sends to OpenAI only: unset means openai, the scope every
+# user had agreed to before then. A set but empty or unknown value exits 2.
+# `models.sh --providers` prints the list judge.sh reads.
 # Override any role with VETDD_MODEL_<ROLE> (dashes become underscores, upper case),
 # e.g. VETDD_MODEL_JUDGE=gpt-6.2-astra (Codex, no Devin step) or VETDD_MODEL_JUDGE_FALLBACK=gpt-6.2-astra.
 # Invalid overrides exit 2.
@@ -40,7 +42,13 @@ declare_default() {
     refactorer)    echo "opus" ;;
     explorer)      echo "haiku" ;;
     arena-runner)  echo "opus,fable,sonnet" ;;
-    judge)         echo "swe-2-1-high" ;;
+    judge)
+      local p
+      p="$(providers)" || exit 2
+      case ",$p," in
+        *,cognition,*) echo "swe-2-1-high" ;;
+        *) lookup judge-fallback ;;
+      esac ;;
     judge-fallback) echo "gpt-6.2-sol" ;;
     judge-effort)  echo "high" ;;
     *) return 1 ;;
@@ -48,6 +56,32 @@ declare_default() {
 }
 
 invalid() { echo "models.sh: invalid model name for $1: $2" >&2; exit 2; }
+
+# providers: the judge providers the user authorized (SKILL.md Q4), from VETDD_JUDGE_PROVIDERS, in a
+# fixed order (cognition before openai). Unset is openai; set but empty, or holding any other word,
+# exits 2, so a typo never changes the scope unseen.
+providers() {
+  local v item items cog="" oai=""
+  if [ -z "${VETDD_JUDGE_PROVIDERS+set}" ]; then echo openai; return 0; fi
+  v="$VETDD_JUDGE_PROVIDERS"
+  case "$v" in
+    ""|,*|*,|*,,*|*[!a-z,]*) bad_providers "$v" ;;
+  esac
+  IFS=, read -r -a items <<< "$v"
+  for item in "${items[@]}"; do
+    case "$item" in
+      cognition) cog=1 ;;
+      openai) oai=1 ;;
+      *) bad_providers "$v" ;;
+    esac
+  done
+  printf '%s\n' "${cog:+cognition}${cog:+${oai:+,}}${oai:+openai}"
+}
+
+bad_providers() {
+  echo "models.sh: VETDD_JUDGE_PROVIDERS must be cognition, openai, or cognition,openai (got '$(printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?')')" >&2
+  exit 2
+}
 
 # One model name: ASCII letters, digits, and . _ : / - ; must start with a letter or digit so it can
 # never be read as a command-line option.
@@ -119,6 +153,7 @@ case "${1:-}" in
       model="$(lookup "$r")" || exit 2
       printf '%-14s %s\n' "$r" "$model"
     done ;;
-  "") echo "usage: models.sh <role> | --list" >&2; exit 2 ;;
+  --providers) providers ;;
+  "") echo "usage: models.sh <role> | --list | --providers" >&2; exit 2 ;;
   *) lookup "$1" ;;
 esac

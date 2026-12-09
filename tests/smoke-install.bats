@@ -1,14 +1,15 @@
 #!/usr/bin/env bats
 # Clean install smoke (Phase 7): install.sh into an empty HOME, then one slice through the installed
 # copy only: setup-project, red and green through evidence.sh, the pre-commit hook, check-evidence,
-# judge-layout, and judge.sh with a fake devin (the default judge, swe-2-1-high on Devin CLI). Nothing from
+# judge-layout, and judge.sh with a fake devin (the default judge once Cognition is authorized,
+# swe-2-1-high on Devin CLI). Nothing from
 # the checkout runs after install.sh.
 
 load test_helper
 
 setup() {
   isolate_git
-  unset CODEX_HOME XDG_DATA_HOME XDG_CONFIG_HOME VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT VETDD_JUDGE_FALLBACK
+  unset CODEX_HOME XDG_DATA_HOME XDG_CONFIG_HOME VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT VETDD_JUDGE_FALLBACK VETDD_JUDGE_PROVIDERS
   export CLAUDE_CONFIG_DIR="$HOME/.claude"
   "$BATS_TEST_DIRNAME/../install.sh" > "$BATS_TEST_TMPDIR/install.log" 2>&1 || true
   V="$CLAUDE_CONFIG_DIR/skills/vetdd/scripts"
@@ -92,7 +93,7 @@ FAKE
   # judged by codex, named with --model.
   local want="devin swe-2-1-high" pick=()
   [ -z "${RUNBATS_NO_PRIVATE_TMP:-}" ] || { want="codex gpt-6.2-sol"; pick=(--model gpt-6.2-sol); }
-  VETDD_DEVIN_BIN="$BATS_TEST_TMPDIR/fake/devin" VETDD_CODEX_BIN="$BATS_TEST_TMPDIR/fake/codex" run "$V/judge.sh" --rubric "$CLAUDE_CONFIG_DIR/skills/vetdd/references/final-judge-rubric.md" \
+  VETDD_JUDGE_PROVIDERS=cognition,openai VETDD_DEVIN_BIN="$BATS_TEST_TMPDIR/fake/devin" VETDD_CODEX_BIN="$BATS_TEST_TMPDIR/fake/codex" run "$V/judge.sh" --rubric "$CLAUDE_CONFIG_DIR/skills/vetdd/references/final-judge-rubric.md" \
     --candidates "$BATS_TEST_TMPDIR/judge/candidates" --out "$BATS_TEST_TMPDIR/judge/judge.json" \
     --eval-id smoke --run-id r1 --rubric-version 6 "${pick[@]}"
   [ "$status" -eq 0 ] || { echo "$output"; false; }

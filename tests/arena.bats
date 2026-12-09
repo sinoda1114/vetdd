@@ -487,8 +487,8 @@ sneak() {
 @test "r21: the printed judge step names the judge choice Q4 decides" {
   lane ar-a1b2c3 42
   lane ar-d4e5f6 42
-  run env -u VETDD_MODEL_JUDGE -u VETDD_MODEL_JUDGE_FALLBACK "$SCRIPTS/arena-layout.sh" --out "$OUT" --base "$BASE" ar-a1b2c3 ar-d4e5f6
+  run env -u VETDD_MODEL_JUDGE -u VETDD_MODEL_JUDGE_FALLBACK -u VETDD_JUDGE_PROVIDERS "$SCRIPTS/arena-layout.sh" --out "$OUT" --base "$BASE" ar-a1b2c3 ar-d4e5f6
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"only OpenAI"*"--model gpt-6.2-sol"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"only Cognition"*"VETDD_JUDGE_FALLBACK=none"*"--model swe-2-1-high"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"arena-layout.sh: judge.sh sends only to the providers Q4 authorized"*"(now: openai (unset))"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"VETDD_JUDGE_PROVIDERS=cognition,openai for Devin"* ]] || { echo "$output"; false; }
 }

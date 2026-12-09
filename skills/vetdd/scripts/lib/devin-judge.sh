@@ -59,7 +59,8 @@ vetdd_abs_exe() {
 # where those exist. What stays readable is the system's folders and
 # anything outside those (a repository outside HOME that this run does not use, for one).
 # Returns 2, writing nothing, when a path holds a character outside printable ASCII, a quote, or a
-# backslash (the profile's string syntax is not JSON; such a path could name another one), or when
+# backslash (the profile's string syntax is not JSON; such a path could name another one; a <more>
+# under another denied folder is left out first, as that rule denies it already), or when
 # <root> holds <copy> (devin could write the copy); 3 when devin (or its real path) is under HOME,
 # /Users, or /Volumes, where it could not read itself; 1 when the file cannot be written.
 vetdd_devin_sandbox_profile() {
@@ -73,18 +74,27 @@ vetdd_devin_sandbox_profile() {
     my @w = both($root); my @c = both($ws); my @l = both($pf);
     # @more (one argument each, so a newline in a name stays in it and is refused below): more folders
     # to deny, the candidates, their run directory, its git root, and the output directory and its git
-    # root (variants.json and the judge logs live there).
+    # root (variants.json and the judge logs live there), and the logins and settings the caller may
+    # keep outside HOME (CODEX_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, the folder of the devin login).
     # The user temp dir is the T folder of a per-user root that also holds C (caches) and 0: the
     # whole root is denied, and the shared /private/var/tmp too.
     my $uroot = (defined $utmp && canon($utmp) =~ m{^(/.+)/T$}) ? $1 : "";
-    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", "/private/var/tmp", $utmp, $uroot, $tmp, @more);
+    my $bad = sub { $_[0] =~ /[^\x20-\x7e]|["\\]/ };
+    my @base = both($home, $pw, "/Users", "/Volumes", "/private/tmp", "/private/var/tmp", $utmp, $uroot, $tmp);
+    # A <more> folder under one of those is denied by that rule already (the allow rules after them
+    # win either way), so it is left out: a name the profile cannot write (a project folder with
+    # Japanese in its name under HOME) does not refuse the whole profile. One no other rule covers
+    # keeps its rule, and refuses the profile below when its name cannot be written.
+    my @cover = grep { !$bad->($_) } @base;
+    my $covered = sub { my $x = "$_[0]/"; scalar grep { index($x, "$_/") == 0 } @cover };
+    my @deny = do { my %s; grep { !$s{$_}++ } @base, grep { !$covered->($_) } both(@more) };
     # The same folders by their other names: through the data volume firmlink and by inode under
     # /.vol. The sandbox refuses those already (it checks the file, not the name); listing them
     # keeps that true should it ever go by the name.
     my $data = "/System/Volumes/Data";
     if (-d $data) { push @deny, map { "$data$_" } grep { index("$_/", "$data/") != 0 } @deny }
     push @deny, "/.vol" if -d "/.vol";
-    for my $x (@names, @w, @c, @l, @deny) { exit 2 if $x =~ /[^\x20-\x7e]|["\\]/ }
+    for my $x (@names, @w, @c, @l, @deny) { exit 2 if $bad->($x) }
     # devin under a folder no read is allowed back in (HOME, /Users, /Volumes) cannot read itself.
     for my $r (both($home, $pw, "/Users", "/Volumes")) {
       for my $x (@names) { exit 3 if index(canon($x) . "/", "$r/") == 0 } }
@@ -832,11 +842,14 @@ $(d_cred_values "$d_cred")"
     || die "cannot render the output contract of references/judge-prompt.md" 1
   # The candidates, their run directory (variants.json), the output directory, the git root of each,
   # and the git root the judge logs go to ($root, judge.sh's) are denied to devin's reads too: a
-  # candidate's text could name them.
+  # candidate's text could name them. So are the caller's codex login (CODEX_HOME), config and data
+  # folders, and the folder of devin's own login, wherever they are: outside HOME no other rule
+  # covers them (relative ones are taken from here, as judge.sh takes CODEX_HOME).
   d_odir="$(dirname "$out")"
   d_rc=0
   vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
     "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR:-/tmp}" \
+    "${CODEX_HOME:-$HOME/.codex}" "${XDG_CONFIG_HOME:-}" "${XDG_DATA_HOME:-}" "${d_cred%/*}" \
     "$cand" "${cand%/*}" "$(vetdd_git_isolated -C "${cand%/*}" rev-parse --show-toplevel 2>/dev/null)" \
     "$d_odir" "$(vetdd_git_isolated -C "$d_odir" rev-parse --show-toplevel 2>/dev/null)" "${root:-}" || d_rc=$?
   case "$d_rc" in

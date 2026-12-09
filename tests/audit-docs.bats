@@ -135,3 +135,16 @@ EVAL="$BATS_TEST_DIRNAME/../skills/vetdd/modes/eval.md"
   [[ "$m" == *'commit them before'* ]] || { echo "$m"; false; }
   [[ "$m" == *'exit 2'*'"the same tree"'* ]] || { echo "$m"; false; }
 }
+
+@test "r29: the empty-candidate audit is graded on the calibrated judge, with its meta checked as for the label swap" {
+  local b
+  b="$(grep '^- \*\*Empty candidate\.\*\*' "$EVAL")"
+  [[ "$b" == *"judge the calibration ran on"* ]] || { echo "$b"; false; }
+  [[ "$b" == *"same \`--model\`"* ]] || { echo "$b"; false; }
+  [[ "$b" == *"VETDD_JUDGE_FALLBACK=none"* ]] || { echo "$b"; false; }
+  [[ "$b" == *"\`judge_engine\`, \`model\`, and \`effort\`"*"\`fallback_from\` null"* ]] || { echo "$b"; false; }
+}
+
+@test "r29: eval calibration names the providers Q4 authorized through VETDD_JUDGE_PROVIDERS" {
+  grep '^2\. \*\*Calibrate the rubric\*\*' "$EVAL" | grep -q 'VETDD_JUDGE_PROVIDERS'
+}

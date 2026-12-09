@@ -6,10 +6,41 @@ load test_helper
 m() { "$SCRIPTS/models.sh" "$@"; }
 
 @test "a known role prints its default model" {
-  unset VETDD_MODEL_JUDGE
-  run m judge
+  unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK
+  VETDD_JUDGE_PROVIDERS=cognition,openai run m judge
   [ "$status" -eq 0 ]
   [ "$output" = "swe-2-1-high" ]
+}
+
+@test "r29: the judge's default follows the authorized providers: Devin only with cognition in VETDD_JUDGE_PROVIDERS, else the codex fallback model" {
+  unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_JUDGE_PROVIDERS
+  run m judge
+  [ "$status" -eq 0 ] && [ "$output" = gpt-6.2-sol ] || { echo "unset: $output"; false; }
+  run m --providers
+  [ "$status" -eq 0 ] && [ "$output" = openai ] || { echo "unset: $output"; false; }
+  VETDD_JUDGE_PROVIDERS=openai run m judge
+  [ "$status" -eq 0 ] && [ "$output" = gpt-6.2-sol ] || { echo "openai: $output"; false; }
+  VETDD_JUDGE_PROVIDERS=openai VETDD_MODEL_JUDGE_FALLBACK=gpt-6.2-astra run m judge
+  [ "$status" -eq 0 ] && [ "$output" = gpt-6.2-astra ] || { echo "openai, astra: $output"; false; }
+  local p
+  for p in cognition cognition,openai openai,cognition; do
+    VETDD_JUDGE_PROVIDERS="$p" run m judge
+    [ "$status" -eq 0 ] && [ "$output" = swe-2-1-high ] || { echo "$p: $output"; false; }
+  done
+  VETDD_JUDGE_PROVIDERS=openai,cognition run m --providers
+  [ "$output" = cognition,openai ] || { echo "$output"; false; }
+}
+
+@test "r29: a set but empty or unknown VETDD_JUDGE_PROVIDERS exits 2 instead of picking a provider" {
+  unset VETDD_MODEL_JUDGE
+  local p
+  for p in '' ',' cognition, ,openai 'cognition,,openai' Cognition devin anthropic 'cognition openai' 'openai;id'; do
+    VETDD_JUDGE_PROVIDERS="$p" run m judge
+    [ "$status" -eq 2 ] || { echo "took [$p]: $output"; false; }
+    [[ "$output" == *VETDD_JUDGE_PROVIDERS* ]] || { echo "[$p]: $output"; false; }
+    VETDD_JUDGE_PROVIDERS="$p" run m --providers
+    [ "$status" -eq 2 ] || { echo "providers took [$p]: $output"; false; }
+  done
 }
 
 @test "the fallback judge defaults to gpt-6.2-sol, a Codex model" {
@@ -40,7 +71,7 @@ m() { "$SCRIPTS/models.sh" "$@"; }
 
 @test "--list shows the judge, the fallback judge, and the effort" {
   unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT
-  run m --list
+  VETDD_JUDGE_PROVIDERS=cognition,openai run m --list
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | grep -qE '^judge +swe-2-1-high$'
   printf '%s\n' "$output" | grep -qE '^judge-fallback +gpt-6.2-sol$'
@@ -174,7 +205,7 @@ m() { "$SCRIPTS/models.sh" "$@"; }
   ln -s "$SCRIPTS/models.sh" "$BATS_TEST_TMPDIR/models-link.sh"
   local s
   for s in "$BATS_TEST_TMPDIR/models.sh" "$BATS_TEST_TMPDIR/models-link.sh"; do
-    run "$s" judge
+    VETDD_JUDGE_PROVIDERS=cognition run "$s" judge
     [ "$status" -eq 0 ] || { echo "$s: $output"; false; }
     [ "$output" = "swe-2-1-high" ]
   done

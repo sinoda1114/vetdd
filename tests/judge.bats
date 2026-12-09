@@ -94,7 +94,7 @@ FAKE
   export VETDD_CODEX_BIN="$BATS_TEST_TMPDIR/fake/codex"
   # codex runs with an allowlisted environment: the fake's own variables are kept by name.
   export VETDD_JUDGE_KEEP_ENV="FAKE_LOGIN_ESC FAKE_VERSION_READS FAKE_ARGS FAKE_CODEX_VERSION FAKE_VERSION_NOISE FAKE_EDIT_RUBRIC FAKE_EXEC_FAIL FAKE_LOGGED_OUT FAKE_OLD_CODEX FAKE_NO_DISABLE FAKE_REFRESH FAKE_REPLY FAKE_SEEN FAKE_SHIM FAKE_STDIN FAKE_USER_AUTH"
-  unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT VETDD_JUDGE_FALLBACK CODEX_HOME
+  unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT VETDD_JUDGE_FALLBACK VETDD_JUDGE_PROVIDERS CODEX_HOME
   # The Codex judge, named directly: judge.sh runs Codex with no Devin step (judge-devin.bats has those).
   export VETDD_MODEL_JUDGE="$("$SCRIPTS/models.sh" judge-fallback)"
   # The user's file login (isolate_git set HOME to a private directory).

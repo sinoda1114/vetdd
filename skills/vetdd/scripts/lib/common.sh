@@ -150,22 +150,13 @@ VETDD_ABANDONED_JQ='
   then .[0] | .cause + (if has("replaced_by") then ", replaced by " + .replaced_by else "" end)
   else error("not a mark") end'
 
-# vetdd_judge_choices <scripts dir> <program name>: after a printed judge.sh command (the default:
-# Devin, with codex when Devin cannot start), name the narrower choices SKILL.md Q4 can make, which
-# no script can read: the --model to add when only OpenAI may get the input, and the form to run
-# when only Cognition may. The Cognition form names the judge model when it is a Devin one (swe-),
-# else the default judge (VETDD_MODEL_JUDGE set to a codex model does not hide the form).
+# vetdd_judge_choices <scripts dir> <program name>: after a printed judge.sh command, name how the
+# providers SKILL.md Q4 authorized reach it: judge.sh sends only to those in VETDD_JUDGE_PROVIDERS
+# (unset: openai, so codex judges and Devin is never started). The line shows the value judge.sh
+# would read now and the three forms to run.
 vetdd_judge_choices() {
-  local fb jm
-  fb="$("$1/models.sh" judge-fallback 2>/dev/null)" || fb=gpt-6.2-sol
-  jm="$("$1/models.sh" judge 2>/dev/null)" || jm=""
-  case "$jm" in
-    [sS][wW][eE]-*) ;;
-    *) jm="$(env -u VETDD_MODEL_JUDGE "$1/models.sh" judge 2>/dev/null)" || jm="" ;;
-  esac
-  printf '%s: if Q4 authorized only OpenAI, add --model %s to it' "$2" "$fb"
-  case "$jm" in
-    [sS][wW][eE]-*) printf '; if only Cognition, run it as VETDD_JUDGE_FALLBACK=none %q ... --model %s' "$1/judge.sh" "$jm" ;;
-  esac
-  printf '\n'
+  local now
+  now="$("$1/models.sh" --providers 2>/dev/null)" || now="invalid"
+  [ -n "${VETDD_JUDGE_PROVIDERS+set}" ] || now="$now (unset)"
+  printf '%s: judge.sh sends only to the providers Q4 authorized, read from VETDD_JUDGE_PROVIDERS (now: %s): run it with VETDD_JUDGE_PROVIDERS=cognition,openai for Devin with codex as the fallback, cognition for Devin only, or openai (as unset) for codex only\n' "$2" "$now"
 }
