@@ -786,7 +786,7 @@ if [ "$engine" = devin ]; then
       die "the Devin judge ($model) could not deliver ($(printf '%s' "$fallback_reason" | vetdd_printable)), and VETDD_JUDGE_FALLBACK=none keeps the judge input from going to codex; the run is blocked" 3
     fi
     # lib/devin-judge.sh set fallback_reason; die names it too if codex fails as well.
-    fallback_from="$model"; model="$fallback_model"; engine=codex
+    fallback_from="$model"; model="$fallback_model"; engine=codex; devin_version=""
     # The record's time is when the judge that delivered was asked.
     invoked_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'judge.sh: the Devin judge (%s) could not deliver: %s; falling back to Codex (%s)\n' \
@@ -895,13 +895,23 @@ hold_reply() {
   # A run split into pieces over several strings is found only in the whole reply (no one string
   # holds it): then every string with a piece (8 or more base64 letters with upper case or a digit
   # among them) is held as well, and the reply checked again.
-  if [ -z "$(vetdd_find_secrets judge-reply < "$h")" ] && [ -n "$(vetdd_encoded_runs "$h" "$jdir" "$work/prompt.txt")" ]; then
+  # A check that fails counts as a hit, as above: the reply is then not kept, only why and its size.
+  local shapes runs why=""
+  shapes="$(vetdd_find_secrets judge-reply < "$h")" || why=failed
+  runs="$(vetdd_encoded_runs "$h" "$jdir" "$work/prompt.txt")" || why=failed
+  if [ -z "$why" ] && [ -z "$shapes" ] && [ -n "$runs" ]; then
     jq '. as $r | reduce paths(strings) as $p ($r; getpath($p) as $v
         | if ([$v | match("[A-Za-z0-9+]{8,}"; "g") | .string | test("[A-Z0-9]")] | any)
           then setpath($p; "[held: \($v | length) characters]") else . end)' "$h" > "$h.pieces" \
       && mv -f "$h.pieces" "$h" || die "cannot keep the reply at $1" 1
+    shapes="$(vetdd_find_secrets judge-reply < "$h")" || why=failed
+    runs="$(vetdd_encoded_runs "$h" "$jdir" "$work/prompt.txt")" || why=failed
   fi
-  if [ -n "$(vetdd_find_secrets judge-reply < "$h")" ] || [ -n "$(vetdd_encoded_runs "$h" "$jdir" "$work/prompt.txt")" ]; then
+  if [ -n "$why" ]; then
+    jq -n --argjson b "$bytes" \
+      '{held: "the reply could not be checked again after its strings were held; it is not kept", bytes: $b}' > "$h" \
+      || die "cannot keep the reply at $1" 1
+  elif [ -n "$shapes" ] || [ -n "$runs" ]; then
     jq -n --argjson b "$bytes" \
       '{held: "the reply holds text shaped like a secret outside its strings; it is not kept", bytes: $b}' > "$h" \
       || die "cannot keep the reply at $1" 1
@@ -951,7 +961,7 @@ jq -n --arg model "$model" --arg effort "$effort" --arg invoked_at "$invoked_at"
   --arg engine "$engine" --arg reason "$fallback_reason" --arg from "$fallback_from" --arg dver "$devin_version" \
   '{model: $model, effort: (if $engine == "devin" then null else $effort end), invoked_at: $invoked_at,
     family: (if $engine == "devin" then "cognition" else "codex" end), judge_engine: $engine,
-    devin_version: (if $dver == "" then null else $dver end),
+    devin_version: (if $dver == "" or $engine != "devin" then null else $dver end),
     fallback_from: (if $from == "" then null else $from end),
     fallback_reason: (if $reason == "" then null else $reason end), log: $log,
     allowed_secrets: $allowed, allowed_words: $awords, rubric_sha256: $rubric_sum}' > "$out.meta.json" \

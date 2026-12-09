@@ -1204,3 +1204,16 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   run bash -c '. "$1/lib/common.sh"; VETDD_JUDGE_PROVIDERS=devin vetdd_judge_choices "$1" judge-layout.sh' _ "$SCRIPTS"
   [[ "$output" == *"(now: invalid)"* ]] || { echo "$output"; false; }
 }
+
+# --- Review round 35 (2026-12-09) ---
+
+@test "r35: the judge's own variables (VETDD_DEVIN_*, VETDD_CODEX_*, VETDD_JUDGE_*) in a run's env_keys do not stop the layout; they are left out of the copy" {
+  VETDD_DEVIN_BIN=x VETDD_DEVIN_TIMEOUT=5 VETDD_CODEX_BIN=y VETDD_JUDGE_PROVIDERS=openai VETDD_ALPHA=1 record_good_slice s2 >/dev/null 2>&1
+  jq -e '[.runs[].conditions.env_keys[]] | index("VETDD_DEVIN_BIN")' .vetdd/evidence/s2/meta.json > /dev/null
+  run JL --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s2
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local m="$OUT/c1/evidence/s2/meta.json"
+  [ "$(jq -c '[.runs[].conditions.env_keys] | unique' "$m")" = '[["VETDD_ALPHA"]]' ] || { jq -c '.runs[].conditions' "$m"; false; }
+  # The record in the repository is left as it was.
+  jq -e '[.runs[].conditions.env_keys[]] | index("VETDD_CODEX_BIN")' .vetdd/evidence/s2/meta.json > /dev/null
+}

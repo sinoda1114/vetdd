@@ -60,6 +60,8 @@ mode="$(cat "$d/mode" 2>/dev/null || echo ok)"
 if [ "$1" = --version ]; then
   : > "$d/seen.version"
   if [ -f "$d/version" ]; then cat "$d/version"; else echo "devin 3000.16.16 (fake)"; fi
+  # The file version_mkdir beside the fake names a directory made meanwhile (a .devin above the copy).
+  [ ! -f "$d/version_mkdir" ] || mkdir -p "$(cat "$d/version_mkdir")"
   exit 0
 fi
 if [ "$1" = plugins ] && [ "${2:-}" = list ]; then
@@ -195,6 +197,11 @@ finish() {
   m="$d/stdout.txt"; [ ! -f "$d/agentmsg" ] || m="$d/agentmsg"
   jq --rawfile m "$m" '([.steps | to_entries[] | select(.value.source == "agent") | .key] | last) as $i
     | if $i == null then . else .steps[$i].message = $m end' "$export" > "$export.t" && mv "$export.t" "$export"
+  # twodoc: a second JSON document after the export, whose agent step names no model.
+  if [ "$mode" = twodoc ]; then
+    jq -c '.winner = "c2"' "$d/reply.json" > "$d/second.json"
+    jq -c -n --rawfile v "$d/second.json" '{steps: [{source: "agent", model_name: "", message: $v}]}' >> "$export"
+  fi
 }
 trap finish EXIT
 [ "$mode" != nojson ] || { echo "I looked at the files and they seem fine {mostly}."; exit 0; }
@@ -3231,4 +3238,98 @@ TABLE
     rc=0; wait "$pid" || rc=$?
     [ "$rc" -eq "$want" ] || { echo "$sig gave $rc"; false; }
   done
+}
+
+# --- Review round 35 (2026-12-09) ---
+
+@test "r35: an export that holds more than one JSON document is not read (the model of the last one is not checked)" {
+  echo twodoc > "$D/mode"
+  run judge
+  expect_stop_after_run "export"
+}
+
+# bats test_tags=no-devin
+@test "r35: json-extract: whitespace longer than a scan window inside a list or an object does not hide where it opened" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" | perl -pe 's/\@S(\d+)/" " x $1/ge' > "$f"
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	[@S70{"eval_id":"e","labels":{}}\n
+1	[[@S70{"eval_id":"e","labels":{}}\n
+1	{@S5000"a": {"eval_id":"e","labels":{}}\n
+1	[{"a":1}@S5000, {"eval_id":"e","labels":{}}\n
+1	[{"a":1},@S5000{"eval_id":"e","labels":{}}\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"e","labels":{},"winner":"c2"}@S5000,]\n
+{"eval_id":"e","labels":{}}	[@S100 1, 2]\n{"eval_id":"e","labels":{}}\n
+{"eval_id":"e","labels":{}}	{@S5000so}\n{"eval_id":"e","labels":{}}\n
+TABLE
+}
+
+# bats test_tags=no-devin
+@test "r35: tests/run-bats.sh passes the signal that stopped it on to bats and waits for it" {
+  local c="$BATS_TEST_TMPDIR/co" base="$BATS_TEST_TMPDIR/base" sig want pid rc t0
+  mkdir -p "$c/tests" "$c/node_modules/.bin" "$base" && chmod 700 "$base"
+  cp "$BATS_TEST_DIRNAME/run-bats.sh" "$c/tests/" && cp -R "$BATS_TEST_DIRNAME/helpers" "$c/tests/"
+  ln -s "$BATS_TEST_DIRNAME/../skills" "$c/skills"
+  printf '#!/bin/sh\ntrap '"'"'echo term > "%s/got"; exit 143'"'"' TERM\ntrap '"'"'echo hup > "%s/got"; exit 129'"'"' HUP\n: > "%s/started"\nsleep 30 &\nwait\n' \
+    "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$c/node_modules/.bin/bats"
+  chmod +x "$c/node_modules/.bin/bats"
+  for sig in TERM:143:term HUP:129:hup; do
+    IFS=: read -r sig want got <<< "$sig"
+    rm -f "$BATS_TEST_TMPDIR/started" "$BATS_TEST_TMPDIR/got"
+    t0=$SECONDS
+    TMPDIR="$base" bash "$c/tests/run-bats.sh" 3>&- & pid=$!
+    local n=0
+    while [ ! -e "$BATS_TEST_TMPDIR/started" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    kill -s "$sig" "$pid"
+    rc=0; wait "$pid" || rc=$?
+    [ "$rc" -eq "$want" ] || { echo "$sig gave $rc"; false; }
+    [ $((SECONDS - t0)) -lt 15 ] || { echo "$sig: bats was not stopped"; false; }
+    [ "$(cat "$BATS_TEST_TMPDIR/got" 2>/dev/null)" = "$got" ] || { echo "$sig: bats got $(cat "$BATS_TEST_TMPDIR/got" 2>/dev/null)"; false; }
+  done
+}
+
+@test "r35: a fallback after devin --version ran records no devin_version" {
+  export TMPDIR="$BATS_TEST_TMPDIR/tmpv"
+  mkdir -p "$TMPDIR"
+  printf '%s\n' "$TMPDIR/.devin" > "$D/version_mkdir"
+  run judge
+  expect_fallback ".devin"
+  [ -e "$D/seen.version" ]
+  [ "$(jq -r '.devin_version' "$OUT.meta.json")" = null ] || { jq . "$OUT.meta.json"; false; }
+}
+
+@test "r35: when the check of a held reply fails, the reply is not kept: only why and its size" {
+  printf '%s' 'dGhpcyBpcyBhIHNlY3JldCB0b2tlbiB2YWx1ZSAwMTIzNDU2Nzg5QUJDREVGRw==' > "$D/leak"
+  echo encoded > "$D/mode"
+  # A perl that fails on the held reply only (the check after holding).
+  mkdir -p "$BATS_TEST_TMPDIR/pbin"
+  printf '#!/bin/sh\nfor a; do last="$a"; done\ncase "$last" in */held.json) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v perl)" > "$BATS_TEST_TMPDIR/pbin/perl"
+  chmod +x "$BATS_TEST_TMPDIR/pbin/perl"
+  PATH="$BATS_TEST_TMPDIR/pbin:$PATH" run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  local held="${LOG%.log}.reply.json"
+  [ -s "$held" ]
+  [[ "$(jq -r '.held' "$held")" == *"could not be checked"* ]] || { cat "$held"; false; }
+  jq -e 'has("bytes") and (has("labels") | not)' "$held" > /dev/null || { cat "$held"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r35: tests/run-bats.sh starts bats with INT and QUIT at their default (the Ctrl-C tests need them), not ignored" {
+  local c="$BATS_TEST_TMPDIR/co" base="$BATS_TEST_TMPDIR/base"
+  mkdir -p "$c/tests" "$c/node_modules/.bin" "$base" && chmod 700 "$base"
+  cp "$BATS_TEST_DIRNAME/run-bats.sh" "$c/tests/" && cp -R "$BATS_TEST_DIRNAME/helpers" "$c/tests/"
+  ln -s "$BATS_TEST_DIRNAME/../skills" "$c/skills"
+  printf '#!/bin/sh\nexec perl -e '"'"'print join(",", map { $SIG{$_} // "DEFAULT" } qw(INT QUIT))'"'"' > "%s/sig"\n' "$BATS_TEST_TMPDIR" > "$c/node_modules/.bin/bats"
+  chmod +x "$c/node_modules/.bin/bats"
+  TMPDIR="$base" run bash "$c/tests/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(cat "$BATS_TEST_TMPDIR/sig")" = DEFAULT,DEFAULT ] || { cat "$BATS_TEST_TMPDIR/sig"; false; }
 }

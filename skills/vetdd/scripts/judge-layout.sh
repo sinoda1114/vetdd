@@ -504,6 +504,14 @@ for s in "${slices[@]}"; do
   list="$(jq -r "$SEND" "$meta" 2>/dev/null)" || die "could not read the evidence of slice $s (its meta.json is malformed)" 1
   mkdir -p "$C/evidence/$s/runs" || die "cannot create $C/evidence/$s" 1
   cp -- "$meta" "$C/evidence/$s/meta.json" || die "cannot copy the evidence of $s" 1
+  # The names of the judge's own settings (VETDD_DEVIN_*, VETDD_CODEX_*, VETDD_JUDGE_*) a run was
+  # recorded under say nothing about the run, and they name a model maker, which the judge's blind
+  # check refuses: the copy leaves them out of env_keys (the record in the repository keeps them).
+  if jq -e '[.. | objects | .env_keys? | arrays | .[] | strings | select(test("^VETDD_(DEVIN|CODEX|JUDGE)_"))] | length > 0' \
+      "$meta" > /dev/null 2>&1; then
+    jq '(.. | objects | select(.env_keys? | type == "array") | .env_keys) |= map(select(type != "string" or (test("^VETDD_(DEVIN|CODEX|JUDGE)_") | not)))' \
+      "$meta" > "$C/evidence/$s/meta.json" || die "cannot copy the evidence of $s" 1
+  fi
   while IFS="$(printf '\t')" read -r what p; do
     [ -n "$what" ] || continue
     case "$what" in

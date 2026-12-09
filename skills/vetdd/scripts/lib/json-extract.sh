@@ -70,8 +70,23 @@ vetdd_last_json_object() {
     # key, and ":". Everything after it is inside it (a verdict nested in a result object cut off
     # before its closing brace), never a reply of its own. Prose ("{progress", "{x}") is not.
     my $inobj = $n + 1;
-    # $objlike: whether a JSON-like object starts at a position ("{", a quoted key, and ":").
-    my $objlike = sub { substr($s, $_[0], 4096) =~ /^\{\s*"(?:[^"\\]|\\.)*"\s*:/ };
+    # $ws->(position): where the whitespace that starts there ends. It is walked whole, never through
+    # a window, so a long run of spaces cannot hide what follows it (counted as walked).
+    my $ws = sub {
+      my ($p) = @_; return $p if $p >= $n;
+      pos($s) = $p; $s =~ /\G\s*/g; my $k = pos($s) // $p;
+      $walked += $k - $p; exit 1 if $walked > 20_000_000;
+      return $k };
+    # $objlike: whether a JSON-like object starts at a position ("{", a quoted key, and ":"). A key
+    # longer than its window cannot be told: it counts as one (nothing after it is taken).
+    my $objlike = sub {
+      my $k = $ws->($_[0] + 1);
+      return 0 unless substr($s, $k, 1) eq "\"";
+      my $win = substr($s, $k, 4096);
+      return 1 if $win !~ /^"(?:[^"\\]|\\.)*"/ && $k + length($win) < $n && length($win) == 4096;
+      return 0 unless $win =~ /^("(?:[^"\\]|\\.)*")/;
+      my $after = $ws->($k + length $1);
+      return substr($s, $after, 1) eq ":" };
     # $jbroken: where the last JSON-like "{" span that did not parse ends (a result object with a
     # trailing comma). Nothing inside it is a candidate, an object with all the keys included: only
     # a "{" span of prose ("{so: ...}") lets one through.
@@ -108,34 +123,38 @@ vetdd_last_json_object() {
     my $valstart = qr/[\[{"0-9-]|(?:true|false|null)\b/;
     my $jsonlike = sub {
       my ($p, $closed) = @_;
-      return 0 unless substr($s, $p, 64) =~ /^\[\s*(?:[\[{"0-9-]|true\b|false\b|null\b)/;
+      # Whitespace is skipped whole ($ws), never read through a window, so a long run of spaces after
+      # a bracket or an element cannot make an array read as prose.
+      my $k = $ws->($p + 1);
+      return 0 unless substr($s, $k, 6) =~ /^(?:[\[{"0-9-]|true\b|false\b|null\b)/;
       my $q;
-      if (substr($s, $p, 64) =~ /^(\[\s*)(?:\{|\[\s*(?:[\[{"0-9\]-]|true\b|false\b|null\b))/) {
-        $q = $objend->($p + length $1);
+      if (substr($s, $k, 1) eq "{"
+          || (substr($s, $k, 1) eq "[" && substr($s, $ws->($k + 1), 6) =~ /^(?:[\[{"0-9\]-]|true\b|false\b|null\b)/)) {
+        $q = $objend->($k);
         # A first element longer than the window: whether this is an array cannot be told, and an
         # object after it could be one of its elements, so no object is taken (the judge falls back).
         exit 1 if $q == -2;
         return 0 if $q < 0;
       } else {
-        my $win = substr($s, $p + 1, 1 << 18);
+        my $win = substr($s, $k, 1 << 18);
         $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);
         my ($v, $used) = eval { JSON::PP->new->allow_nonref->decode_prefix($win) };
         # A value cut off by the window (a string longer than it): as above, no object is taken.
-        exit 1 if !defined $used && $p + 1 + length($win) < $n && $@ =~ /unexpected end/;
+        exit 1 if !defined $used && $k + length($win) < $n && $@ =~ /unexpected end/;
         return 0 unless defined $used;
-        $q = $p + 1 + $used;
+        $q = $k + $used;
       }
       if ($closed) {
-        my $tail = substr($s, $q, 4096);
-        return $tail =~ /^\s*(?:[,\]]|$valstart)/ || ($q + length($tail) >= $n && $tail =~ /^\s*\z/) }
+        my $t = $ws->($q);
+        return $t >= $n || substr($s, $t, 6) =~ /^(?:[,\]]|$valstart)/ }
       for (1 .. 64) {
-        my $tail = substr($s, $q, 4096);
-        return 1 if $tail =~ /^\s*\z/ && $q + length($tail) >= $n;
+        my $t = $ws->($q);
+        return 1 if $t >= $n;
         # An object or an array right after an element (a missing comma) is one of its elements, as
         # in a closed array; a quoted word after one ("a.js" "b.js") stays prose.
-        return 1 if $tail =~ /^\s*[\[{]/;
-        return 0 unless $tail =~ /^(\s*,\s*)/;
-        $q += length $1;
+        return 1 if substr($s, $t, 1) =~ /[\[{]/;
+        return 0 unless substr($s, $t, 1) eq ",";
+        $q = $ws->($t + 1);
         return 1 if $q >= $n || substr($s, $q, 1) =~ /[\[{]/;
         my $win = substr($s, $q, 1 << 16);
         $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);

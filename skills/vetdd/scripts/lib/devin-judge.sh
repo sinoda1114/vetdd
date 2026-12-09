@@ -1120,6 +1120,10 @@ $(d_cred_values "$d_cred")"
   [ -f "$d_root/export.json" ] || { fallback_reason="devin returned no output (no export)"; return 1; }
   [ "$(wc -c < "$d_root/export.json" 2>/dev/null | tr -d ' ')" -le "$d_export_cap" ] 2>/dev/null \
     || { fallback_reason="devin's export is too large (over $d_export_cap bytes) or cannot be read, so it is not read"; return 1; }
+  # One JSON object, the whole file: the model is checked and the answer read from that same object
+  # (a second document after it, whose agent step names no model, would be read too otherwise).
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$d_root/export.json" > /dev/null 2>&1 \
+    || { fallback_reason="devin's export is not one JSON object, so the model it ran is unknown"; return 1; }
   d_names="$(jq -r '[.steps[]? | select(.source == "agent") | .model_name | tostring | ascii_downcase] | unique | join(",")' \
     "$d_root/export.json" 2>/dev/null)" \
     || { fallback_reason="devin's export could not be read, so the model it ran is unknown"; return 1; }
