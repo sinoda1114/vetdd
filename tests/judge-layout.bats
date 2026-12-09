@@ -1196,3 +1196,9 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [[ "$output" == *"only OpenAI"*"--model gpt-6.2-sol"* ]] || { echo "$output"; false; }
   [[ "$output" == *"only Cognition"*"VETDD_JUDGE_FALLBACK=none"*"--model swe-2-1-high"* ]] || { echo "$output"; false; }
 }
+
+@test "r22: with a codex model in VETDD_MODEL_JUDGE, the only-Cognition form still names a swe- model" {
+  run bash -c '. "$1/lib/common.sh"; VETDD_MODEL_JUDGE=gpt-6.2-sol vetdd_judge_choices "$1" judge-layout.sh' _ "$SCRIPTS"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"only Cognition"*"VETDD_JUDGE_FALLBACK=none"*"--model swe-2-1-high"* ]] || { echo "$output"; false; }
+}

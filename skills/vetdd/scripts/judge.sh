@@ -108,7 +108,8 @@
 #       7 check-verdict.sh could not run, or the rubric copy changed while the judge ran (the verdict is left at <out>, unchecked);
 #       8 the judge's reply holds a secret-shaped string (not written to <out>; read the judge log).
 #       Devin's failures fall back to codex, whose codes 3 and 6 then also name Devin's reason; with
-#       VETDD_JUDGE_FALLBACK=none a Devin failure is exit 3 (blocked).
+#       VETDD_JUDGE_FALLBACK=none a Devin failure is exit 3 (blocked). A swe- model devin does not
+#       know (it answers Unknown model) is exit 2.
 set -u
 unset CDPATH
 

@@ -12,7 +12,8 @@
 # separated by spaces) set, the last candidate holding all those keys wins over a later one that does
 # not (a quoted "{}" after the verdict); the keys only rank, so the last object is still the answer when
 # none has them all. An object inside a "{" span that does not parse (a verdict with a stray comma) is
-# part of that broken object and no candidate, unless it has all the keys. Input past 1 MiB yields no
+# part of that broken object and no candidate, unless it has all the keys; nothing after a "{" that
+# opens a key ("{" then a quoted key and ":") but never closes is a candidate (it is inside it). Input past 1 MiB yields no
 # object (return 1: the judge falls back): a cut would lose where an array opened, and its elements
 # would read as top-level objects. The work is bounded, so a hostile output (closed but
 # invalid nested brackets make every start scan to the end) cannot make it run for long: past 20
@@ -44,6 +45,10 @@ vetdd_last_json_object() {
     # never closes where it should ("Scores ["c1 is 2]" runs on into the next line). A first element
     # that is an object closes like one but need not parse ([{"a":1,}, {...}]): its braces decide.
     my $inarr = $n + 1; my $arrend = -1;
+    # $inobj: where a JSON-like object that never closes starts (past the end: none): "{", a quoted
+    # key, and ":". Everything after it is inside it (a verdict nested in a result object cut off
+    # before its closing brace), never a reply of its own. Prose ("{progress", "{x}") is not.
+    my $inobj = $n + 1;
     my $objend = sub {
       my ($q) = @_; my ($d, $ins, $esc) = (0, 0, 0); my $lim = $q + (1 << 18); $lim = $n if $lim > $n;
       for (my $k = $q; $k < $lim; $k++) {
@@ -93,12 +98,22 @@ vetdd_last_json_object() {
         }
         # A JSON-like array that never closes was cut off: nothing after it is a candidate.
         $inarr = $i if $c eq "[" && $inarr > $n && $jsonlike->($i);
+        $inobj = $i if $c eq "{" && $inobj > $n && substr($s, $i, 4096) =~ /^\{\s*"(?:[^"\\]|\\.)*"\s*:/;
         $i++; next }
       my $span = substr($s, $i, $j - $i + 1);
       $decoded += length $span; exit 1 if $decoded > 8 * (1 << 20);
       my $v = eval { $json->decode($span) };
+      # A model writes \x27 escaped (\\\x27), which JSON does not have (swe-2-1-high did, measured
+      # 2026-12-09): a span that parses with those taken back to a plain quote is that span, and is
+      # printed so, as valid JSON. An escaped backslash before a quote (\\\\\x27) is left alone.
+      if (!defined $v && index($span, "\\\x27") >= 0) {
+        (my $fx = $span) =~ s/(?<!\\)((?:\\\\)*)\\\x27/$1\x27/g;
+        $decoded += length $fx; exit 1 if $decoded > 8 * (1 << 20);
+        $v = eval { $json->decode($fx) };
+        $span = $fx if defined $v;
+      }
       if (defined $v) {
-        if (ref $v eq "HASH" && $i < $inarr && $i > $arrend) {
+        if (ref $v eq "HASH" && $i < $inarr && $i < $inobj && $i > $arrend) {
           $best = $span if $i > $broken;
           my $have = grep { exists $v->{$_} } @keys;
           if (@keys && $have == @keys) { $keyed = $span; $partial = undef; $badlate = 0 }

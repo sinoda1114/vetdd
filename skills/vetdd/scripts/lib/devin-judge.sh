@@ -300,7 +300,7 @@ d_work_restore() {
 # to <stderr file>.
 d_run_limited() {
   d_limit="$1"; d_o="$2"; d_e="$3"; shift 3
-  rm -f "$d_root/timed-out"
+  rm -f "$d_root/timed-out" "$d_root/too-large"
   d_t0=$SECONDS
   # Under sandbox-exec with devin's profile: devin may start no program but itself (hooks, MCP servers,
   # and plugins all run as other programs).
@@ -309,11 +309,18 @@ d_run_limited() {
     < /dev/null > "$d_o" 2>> "$d_e" 3>&- &
   d_pid=$!; d_pgid=$d_pid
   # On TERM the watchdog stops every job of its own (its sleep, even one whose pid is not stored yet
-  # when TERM arrives) before it exits, so no sleep is left behind.
+  # when TERM arrives) before it exits, so no sleep is left behind. Every half second it also looks at
+  # the size of devin's stdout, stderr, and export: past $d_run_cap bytes it leaves
+  # $d_root/too-large and stops devin as for a timeout, so devin cannot fill the disk.
   ( trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
-    sleep "$d_limit" & d_s=$!; wait "$d_s"
+    d_end=$((SECONDS + d_limit))
+    while kill -0 "$d_pid" 2>/dev/null; do
+      [ "$SECONDS" -lt "$d_end" ] || { : > "$d_root/timed-out"; break; }
+      d_over_cap "$d_o" "$d_e" "$d_root/export.json" && { : > "$d_root/too-large"; break; }
+      sleep 0.5 & d_s=$!; wait "$d_s"
+    done
     kill -0 "$d_pid" 2>/dev/null || exit 0
-    : > "$d_root/timed-out"; kill -TERM -- "-$d_pgid" 2>/dev/null; kill -TERM "$d_pid" 2>/dev/null
+    kill -TERM -- "-$d_pgid" 2>/dev/null; kill -TERM "$d_pid" 2>/dev/null
     sleep 5 & d_s=$!; wait "$d_s"
     kill -KILL -- "-$d_pgid" 2>/dev/null; kill -KILL "$d_pid" 2>/dev/null ) \
     > /dev/null 2>&1 3>&- &
@@ -349,16 +356,22 @@ vetdd_cred_match() {
       my $head = int((8 * $k + $bits - 1) / $bits); my $tail = (8 * ($k + length $x)) % $bits ? 1 : 0;
       substr($e, $head, length($e) - $head - $tail) }
     # spread(text, value): the value'"'"'s characters appear in order in text with at most 7 others
-    # between each two (a value with characters put between its own); the earliest match of each
-    # next character is taken.
-    sub spread { my ($t, $x) = @_; my $f = substr($x, 0, 1); my $p = -1;
-      while (($p = index($t, $f, $p + 1)) >= 0) {
-        my ($q, $ok) = ($p, 1);
-        for my $k (1 .. length($x) - 1) {
-          my $o = index(substr($t, $q + 1, 8), substr($x, $k, 1));
-          if ($o < 0) { $ok = 0; last } $q += $o + 1 }
-        return 1 if $ok }
-      0 }
+    # between each two (a value with characters put between its own). Every position a prefix of the
+    # value can end at is kept, one byte per position of text (\x01 reachable), so a later match of
+    # a character that leads on is found where an earlier one leads nowhere; each step is a few
+    # string operations over text (t holds letters and digits only), whatever text holds.
+    sub spread { my ($t, $x) = @_; my $n = length $t; my %m;
+      return 0 if $n < length $x;
+      my $mask = sub { my $c = shift;
+        $m{$c} //= do { (my $y = $t) =~ s/[^$c]/\x00/g; $y =~ tr/\x00/\x01/c; $y } };
+      my $r = $mask->(substr($x, 0, 1));
+      for my $k (1 .. length($x) - 1) {
+        return 0 if index($r, "\x01") < 0;
+        my $next = "\x00" x $n;
+        for my $j (1 .. 8) { last if $j >= $n; $next |= ("\x00" x $j) . substr($r, 0, $n - $j) }
+        $r = $next & $mask->(substr($x, $k, 1));
+      }
+      index($r, "\x01") >= 0 }
     my @vals = grep { length } map { chomp; $_ } <STDIN>;
     @vals or exit 2;
     local $/; open(my $f, "<", shift) or exit 2; my $t = <$f>; $t = "" unless defined $t;
@@ -459,6 +472,29 @@ vetdd_encoded_runs() (
 # (every tool output of the run) has a cap of its own, checked before jq parses it.
 d_out_cap=1048576
 d_export_cap=16777216
+# The most bytes any one of devin's files (stdout, stderr, export) may grow to while devin runs:
+# d_run_limited's watchdog stops devin past it (the export's cap; stdout and stderr past it are
+# never read anyway).
+d_run_cap=$d_export_cap
+
+# d_over_cap <file>...: true when one of the files that exists is over $d_run_cap bytes.
+d_over_cap() {
+  local f s
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    s="$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
+    [ -n "$s" ] && [ "$s" -gt "$d_run_cap" ] && return 0
+  done
+  return 1
+}
+
+# d_too_large <what ran>: after d_run_limited, return 1 with fallback_reason set when its watchdog
+# stopped devin for output past $d_run_cap (after the judge run, judge.sh then stops: exit 3).
+d_too_large() {
+  [ -e "$d_root/too-large" ] || return 0
+  fallback_reason="devin's output grew past $d_run_cap bytes while $1 ran, so devin was stopped and nothing of it is read"
+  return 1
+}
 
 # d_log_checked <title> <file> [lenient]: append <file> to the judge log only when it holds nothing
 # shaped like a secret, no long base64-shaped run, and no login value (the judge may have read outside
@@ -522,7 +558,7 @@ d_fs_names() {
 # Cognition's domains (codeium.com, devin.ai, windsurf.com, cognition.ai, or a name under one); else
 # print what was found ("a URL", "a host name", or a key's name; never a value) and return 1. Whatever
 # the TOML form (a quoted key, a table, a multi-line string, \u escapes, a key of any name), the
-# whole text is searched, escapes decoded: every "scheme://host" must be https and allowed, every
+# whole text but its comments is searched, escapes decoded: every "scheme://host" must be https and allowed, every
 # string shaped like a server without a scheme (a host name, an IP address, host:port, host/path)
 # must be allowed, and a key whose name ends in url, uri, host, server, endpoint, addr, address,
 # domain, base, or origin must hold one of those (or nothing). A file that cannot be read is not ok.
@@ -530,6 +566,9 @@ d_cred_servers() {
   perl -e '
     open(my $f, "<", shift) or do { print "the file"; exit 1 };
     local $/; my $t = <$f>; $t = "" unless defined $t;
+    # A comment (from a # outside any string to the end of its line) names no server: it goes before
+    # anything is searched. Strings are kept whole, multi-line ones and a # inside one included.
+    $t =~ s{("""(?:\\.|[^\\])*?"""|\x27\x27\x27.*?\x27\x27\x27|"(?:\\.|[^"\\\n])*"|\x27[^\x27\n]*\x27)|#[^\n]*}{defined $1 ? $1 : ""}gse;
     $t =~ s/\\u([0-9a-fA-F]{4})/chr hex $1/ge; $t =~ s/\\U([0-9a-fA-F]{8})/chr hex $1/ge;
     $t =~ s/\\\r?\n\s*//g;
     my $okhost = sub { my $h = lc shift; $h =~ s/:[0-9]+$//; $h =~ s/\.$//;
@@ -787,10 +826,26 @@ $(d_cred_values "$d_cred")"
   if [ -e "$d_root/timed-out" ]; then
     fallback_reason="\`devin auth status\` did not answer within 60s"; return 1
   fi
+  d_too_large "devin auth status" || return 1
+  # sandbox-exec that cannot start devin says so on stderr and exits 71 (measured on macOS 26 with
+  # devin 3000.16.16); the perl that starts it exits 127 when it cannot. Neither is a login answer.
+  if grep -q '^sandbox-exec: ' "$d_root/auth.err" 2>/dev/null \
+    || { [ "$d_rc" -eq 127 ] && ! grep -q '[^[:space:]]' "$d_root/auth.out" 2>/dev/null; }; then
+    d_log_checked "devin auth status (stderr)" "$d_root/auth.err"
+    fallback_reason="devin could not start under its sandbox (sandbox-exec; \`devin auth status\` exited $d_rc; its stderr is in the judge log when it holds nothing secret), so devin is not used"
+    return 1
+  fi
+  # devin 3000.16.16 answers "Not logged in." with exit 0 (measured): only "Logged in" and exit 0 is
+  # a login.
   if ! grep -q '^Logged in' "$d_root/auth.out" 2>/dev/null; then
     d_log_checked "devin auth status" "$d_root/auth.out"
     d_log_checked "devin auth status (stderr)" "$d_root/auth.err"
     fallback_reason="devin is not logged in (\`devin auth status\` exited $d_rc; its output is in the judge log when it holds nothing secret); run \`devin auth login\`"
+    return 1
+  fi
+  if [ "$d_rc" -ne 0 ]; then
+    d_log_checked "devin auth status (stderr)" "$d_root/auth.err"
+    fallback_reason="\`devin auth status\` said Logged in but exited $d_rc, so its answer (the account it names) is not taken; devin is not used"
     return 1
   fi
   # An organisation's account can require plugins that load when the judge's session starts, which
@@ -810,6 +865,7 @@ $(d_cred_values "$d_cred")"
   if [ -e "$d_root/timed-out" ]; then
     fallback_reason="\`devin plugins list\` did not answer within 30s, so whether a plugin (whose hooks run outside the judge's permissions) is installed is unknown; devin is not used"; return 1
   fi
+  d_too_large "devin plugins list" || return 1
   if [ "$d_rc" -ne 0 ] || [ "$(cat "$d_root/plugins.out" 2>/dev/null)" != "No plugins installed." ]; then
     d_log_checked "devin plugins list" "$d_root/plugins.out"
     d_log_checked "devin plugins list (stderr)" "$d_root/plugins.err"
@@ -821,6 +877,7 @@ $(d_cred_values "$d_cred")"
   d_run_limited 20 "$d_root/version.out" "$d_root/version.err" --version || true
   d_cwd=""
   d_check_work
+  d_too_large "devin --version" || return 1
   # Recorded only when it reads as a version ("devin 3000.16.16 (37875ab7ce1e)"): the line is devin's
   # output, and it reaches <out>.meta.json.
   devin_version="$(head -n 1 "$d_root/version.out" 2>/dev/null)"
@@ -857,6 +914,14 @@ $(d_cred_values "$d_cred")"
   d_log_checked "devin stdout" "$d_root/out.txt"
   if [ -e "$d_root/timed-out" ]; then
     fallback_reason="devin timed out after ${devin_timeout}s (VETDD_DEVIN_TIMEOUT)"; return 1
+  fi
+  d_too_large "the devin judge" || return 1
+  # A model devin does not know: it says so as the first line of stderr, exits 1, and exports nothing
+  # (devin 3000.16.16, measured: it checks --model before it reads the prompt). That is the caller's
+  # --model, not a candidate's doing: a usage error, and nothing goes to codex.
+  if [ "$d_rc" -eq 1 ] && [ ! -e "$d_root/export.json" ] && ! grep -q '[^[:space:]]' "$d_root/out.txt" 2>/dev/null \
+    && [ "$(head -n 1 "$d_root/err.txt" 2>/dev/null)" = "Error: Unknown model: '$model'" ]; then
+    die "devin does not know the judge model $model (it answered Unknown model and read nothing); pass a model devin lists (swe-2-1-high) in --model or VETDD_MODEL_JUDGE" 2
   fi
   [ "$d_rc" -eq 0 ] || { fallback_reason="devin exited $d_rc"; return 1; }
   [ -z "$d_mb_forged" ] \

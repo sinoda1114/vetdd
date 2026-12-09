@@ -4,7 +4,7 @@
 # Linux runner with no TMPDIR), so the tests that expect the Devin judge need one. The base is the
 # first that passes the check: the caller's TMPDIR, the user's own temporary directory on macOS, or
 # XDG_RUNTIME_DIR; never one under the user's real home (judge.sh refuses a devin there, and the
-# fake devin lives under TMPDIR). With none, the suite still runs in the caller's TMPDIR (or /tmp),
+# fake devin lives under TMPDIR), nor one inside a git repository (judge.sh refuses that too). With none, the suite still runs in the caller's TMPDIR (or /tmp),
 # and RUNBATS_NO_PRIVATE_TMP (the reason) tells the tests that need the Devin judge to skip. Its
 # name does not start with VETDD_: evidence.sh records every VETDD_ name it sees.
 set -u
@@ -26,6 +26,9 @@ for c in "${TMPDIR:-}" "$darwin" "${XDG_RUNTIME_DIR:-}"; do
   [ -d "$c" ] || continue
   c="$(cd "$c" && pwd -P)" || continue
   case "$c/" in "${pwhome:-/nonexistent}"/*) why="$why${why:+; }$c is under your home directory"; continue ;; esac
+  # judge.sh refuses a temporary directory inside a git repository (or one git cannot tell about):
+  # the same check, so such a TMPDIR is passed over.
+  vetdd_outside_git_worktree "$c" || { why="$why${why:+; }$c is inside a git repository, or git cannot tell"; continue; }
   if w="$(vetdd_private_ancestors "$c")"; then base="$c"; break; fi
   why="$why${why:+; }$w"
 done

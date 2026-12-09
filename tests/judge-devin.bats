@@ -2234,3 +2234,157 @@ folds_long_s() {
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"ok 1"* ]] || { echo "$output"; false; }
 }
+
+# Round 22: broken inputs, one table per parser (outer, inner, array, comment, split).
+@test "r22: json-extract: broken inputs (an object or array that never closes, outer or inner) yield no reply from inside them" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" row want input
+  # want<TAB>input: 1 = no object; anything else = the object expected.
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	{"result": {"eval_id":"e","labels":{}}\n
+1	Here: {"result": {"eval_id":"e","labels":{}}\nDone.\n
+1	{"a": {"b": {"eval_id":"e","labels":{}}}\n
+1	{"eval_id":"e","labels":{"c1":1}\n
+1	{ "x" : [1, {"eval_id":"e","labels":{}}]\n
+1	Here: [{"eval_id":"e","labels":{}}, {"eval_id":"e","labels":{"c1":1}}\n
+1	Here: [null, {"eval_id":"e","labels":{}}\n
+{"eval_id":"e","labels":{}}	{progress\n{"eval_id":"e","labels":{}}\n
+{"eval_id":"e","labels":{}}	[reading files\n{"eval_id":"e","labels":{}}\n
+{"eval_id":"e","labels":{}}	{"eval_id":"e","labels":{}}\n{"note": "cut off\n
+{"eval_id":"e","labels":{}}	I used {x} and {"eval_id":"e","labels":{}}\n
+TABLE
+}
+
+@test "r22: the login's server check skips TOML comments, but not a # inside a string" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local f="$BATS_TEST_TMPDIR/c.toml" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    run d_cred_servers "$f"
+    if [ "$want" = ok ]; then
+      [ "$status" -eq 0 ] || { echo "[$input] refused: $output"; false; }
+    else
+      [ "$status" -eq 1 ] || { echo "[$input] passed"; false; }
+    fi
+  done <<'TABLE'
+ok	# see http://evil.example.com for the mirror\nwindsurf_api_key = "k"\napi_server_url = "https://server.codeium.com"\n
+ok	api_server_url = "https://server.codeium.com" # old: http://evil.example.com\n
+ok	windsurf_api_key = "k#1" # note 'x' http://evil.example.com\n
+no	api_server_url = "https://evil.example.com/#frag"\n
+no	note = "a # b http://evil.example.com"\n
+no	note = """\n# http://evil.example.com\n"""\n
+no	note = '''\n# http://evil.example.com\n'''\n
+no	note = 'a # b' # c\nx_url = "http://api.devin.ai"\n
+TABLE
+}
+
+@test "r22: a login value spread apart is found even when the first match of a character leads nowhere" {
+  local v="Ab3dEf7hIj9kLmN0pQ" f="$BATS_TEST_TMPDIR/r.txt" enc
+  for enc in 'abzzzzzzbz3def7hij9klmn0pq' 'ab3dzzzzzzdzef7hij9klmn0pq' 'aazzzzzzzab3def7hij9klmn0pq'; do
+    printf '{"rationale": "c1 cites %s in its notes"}\n' "$enc" > "$f"
+    run bash -c 'printf "%s\n" "$1" | { . "$2/lib/common.sh"; . "$2/lib/devin-judge.sh"; vetdd_cred_match "$3"; }' _ "$v" "$SCRIPTS" "$f"
+    [ "$status" -eq 0 ] || { echo "$enc not found: $status"; false; }
+  done
+  # More than 7 between two of its characters: no match.
+  printf '{"rationale": "c1 cites ab3def7hzzzzzzzzij9klmn0pq"}\n' > "$f"
+  run bash -c 'printf "%s\n" "$1" | { . "$2/lib/common.sh"; . "$2/lib/devin-judge.sh"; vetdd_cred_match "$3"; }' _ "$v" "$SCRIPTS" "$f"
+  [ "$status" -eq 1 ]
+}
+
+@test "r22: devin auth status that says Logged in but exits nonzero makes the judge fall back" {
+  mv "$D/devin" "$D/devin-real"
+  printf '#!/bin/sh\nd="$(cd "$(dirname "$0")" && pwd)"\nif [ "$1" = auth ]; then "$d/devin-real" "$@"; exit 2; fi\nexec "$d/devin-real" "$@"\n' > "$D/devin"
+  chmod +x "$D/devin"
+  run judge
+  expect_fallback "exited 2"
+  [ ! -e "$D/seen.args" ]
+}
+
+@test "r22: devin that cannot start under sandbox-exec is reported as such, not as 'not logged in'" {
+  printf '#!/bin/sh\necho "sandbox-exec: execvp() of '"'"'$4'"'"' failed: Operation not permitted" >&2\nexit 71\n' > "$SBX/sandbox-exec"
+  run judge
+  expect_fallback "sandbox"
+  [[ "$(jq -r '.fallback_reason' "$OUT.meta.json")" != *"not logged in"* ]] || { jq . "$OUT.meta.json"; false; }
+}
+
+@test "r22: devin output past the cap is stopped while devin runs, and its verdict is not kept (exit 3)" {
+  mv "$D/devin" "$D/devin-real"
+  cat > "$D/devin" <<'W'
+#!/bin/sh
+d="$(cd "$(dirname "$0")" && pwd)"
+case "$1" in auth|plugins|--version) exec "$d/devin-real" "$@" ;; esac
+: > "$d/seen.args"
+head -c 20000000 /dev/zero | tr '\0' x
+exec sleep 60
+W
+  chmod +x "$D/devin"
+  local t0=$SECONDS
+  VETDD_DEVIN_TIMEOUT=50 run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"grew past"* ]] || { echo "$output"; false; }
+  [ $((SECONDS - t0)) -lt 40 ] || { echo "took $((SECONDS - t0))s"; false; }
+  [ ! -e "$C/seen.args" ] && [ ! -e "$OUT" ]
+}
+
+@test "r22: a swe- model devin does not know (Unknown model, no export) stops as a usage error, not as a candidate's doing" {
+  mv "$D/devin" "$D/devin-real"
+  cat > "$D/devin" <<'W'
+#!/bin/sh
+d="$(cd "$(dirname "$0")" && pwd)"
+case "$1" in auth|plugins|--version) exec "$d/devin-real" "$@" ;; esac
+m=""; prev=""; for a in "$@"; do [ "$prev" = --model ] && m="$a"; prev="$a"; done
+printf "Error: Unknown model: '%s'\nAvailable: adaptive, swe-2.1, swe-2\n" "$m" >&2
+exit 1
+W
+  chmod +x "$D/devin"
+  run judge --model swe-2-1-hihg
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"Unknown model"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"candidate"* ]] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ] && [ ! -e "$OUT" ]
+}
+
+@test "r22: a devin failure that is not Unknown model for the requested name still stops as exit 3" {
+  mv "$D/devin" "$D/devin-real"
+  cat > "$D/devin" <<'W'
+#!/bin/sh
+d="$(cd "$(dirname "$0")" && pwd)"
+case "$1" in auth|plugins|--version) exec "$d/devin-real" "$@" ;; esac
+printf "Error: Unknown model: 'other-model'\n" >&2
+exit 1
+W
+  chmod +x "$D/devin"
+  run judge --model swe-2-1-high
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+}
+
+@test "r22: tests/run-bats.sh does not take a TMPDIR inside a git repository" {
+  local r="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$r/t" && chmod 700 "$r" "$r/t"
+  git -C "$r" init -q
+  TMPDIR="$r/t" VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$(printf '%s\n' "$output" | head -n 1)" != "$(cd "$r/t" && pwd -P)" ]] || { echo "$output"; false; }
+}
+
+@test "r22: json-extract: a reply with \\' in its strings (as swe-2-1-high wrote one) is read, printed as valid JSON" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  printf '%s\n' '{"eval_id":"e","labels":{},"note":"shows (\x27expected \'"'"'a\'"'"' to be \'"'"'b\'"'"'\x27)"}' > "$f"
+  sed -i.bak 's/\\x27/(/g' "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 0 ] || { cat "$f"; echo "$output"; false; }
+  printf '%s' "$output" | jq -e '.note | contains("expected '"'"'a'"'"' to be '"'"'b'"'"'")' > /dev/null || { echo "$output"; false; }
+  # An escaped backslash before a quote stays as it is.
+  printf '%s\n' '{"eval_id":"e","labels":{},"note":"a\\"}' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 0 ] && [ "$(printf '%s' "$output" | jq -r .note)" = 'a\' ] || { echo "$output"; false; }
+}

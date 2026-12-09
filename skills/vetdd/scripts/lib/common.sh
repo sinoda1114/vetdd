@@ -153,11 +153,16 @@ VETDD_ABANDONED_JQ='
 # vetdd_judge_choices <scripts dir> <program name>: after a printed judge.sh command (the default:
 # Devin, with codex when Devin cannot start), name the narrower choices SKILL.md Q4 can make, which
 # no script can read: the --model to add when only OpenAI may get the input, and the form to run
-# when only Cognition may.
+# when only Cognition may. The Cognition form names the judge model when it is a Devin one (swe-),
+# else the default judge (VETDD_MODEL_JUDGE set to a codex model does not hide the form).
 vetdd_judge_choices() {
   local fb jm
   fb="$("$1/models.sh" judge-fallback 2>/dev/null)" || fb=gpt-6.2-sol
   jm="$("$1/models.sh" judge 2>/dev/null)" || jm=""
+  case "$jm" in
+    [sS][wW][eE]-*) ;;
+    *) jm="$(env -u VETDD_MODEL_JUDGE "$1/models.sh" judge 2>/dev/null)" || jm="" ;;
+  esac
   printf '%s: if Q4 authorized only OpenAI, add --model %s to it' "$2" "$fb"
   case "$jm" in
     [sS][wW][eE]-*) printf '; if only Cognition, run it as VETDD_JUDGE_FALLBACK=none %q ... --model %s' "$1/judge.sh" "$jm" ;;
