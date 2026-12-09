@@ -1236,7 +1236,26 @@ hold_codex_lock() {
   printf '[[skills.config]]\nname = "x\\U0001F600"\nenabled = false\n\n[[skills.config]]\npath = "/p/\\u007f/SKILL.md"\nenabled = false\n' >> "$CODEX_HOME/config.toml"
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  local v; v="$(grep '^skills.config=' "$FAKE_ARGS")"
-  run python3 -I -c 'import sys, tomllib; t = tomllib.loads(sys.argv[1]); c = t["skills"]["config"]; print(c[0]["name"] == "x\U0001F600" and c[1]["path"] == "/p/\x7f/SKILL.md")' "$v"
+  local v c py=""; v="$(grep '^skills.config=' "$FAKE_ARGS")"
+  # The same python judge.sh picks: the first that can import tomllib.
+  for c in python3.14 python3.13 python3.12 python3.11 python3; do
+    command -v "$c" > /dev/null 2>&1 && "$c" -I -c 'import tomllib' > /dev/null 2>&1 && { py="$c"; break; }
+  done
+  [ -n "$py" ] || skip "no python with tomllib"
+  run "$py" -I -c 'import sys, tomllib; t = tomllib.loads(sys.argv[1]); c = t["skills"]["config"]; print(c[0]["name"] == "x\U0001F600" and c[1]["path"] == "/p/\x7f/SKILL.md")' "$v"
   [ "$status" -eq 0 ] && [ "$output" = True ] || { echo "$v: $output"; false; }
+}
+
+@test "r22: holding a reply whose JSON key is secret-shaped passes no key to jq on its command line" {
+  local tok w="$BATS_TEST_TMPDIR/jqlog" realjq
+  tok="$(printf '%s_%s' ghp abcdefghijklmnopqrstuvwxyz0123456789)"
+  jq --arg t "$tok" '.extra = {("GH=" + $t): "x"}' "$REPLY" > "$REPLY.tmp" && mv "$REPLY.tmp" "$REPLY"
+  realjq="$(command -v jq)"
+  mkdir -p "$w"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "%s/argv"\nexec "%s" "$@"\n' "$w" "$realjq" > "$w/jq"
+  chmod +x "$w/jq"
+  PATH="$w:$PATH" run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [ -s "$w/argv" ] || { echo "the jq wrapper was not used"; false; }
+  if grep -q 'ghp_' "$w/argv"; then grep 'ghp_' "$w/argv"; false; fi
 }

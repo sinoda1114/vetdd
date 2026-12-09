@@ -806,7 +806,10 @@ hold_reply() {
   fi
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    jq -j --argjson p "$p" 'getpath($p)' "$work/reply.json" > "$work/held.value" || die "cannot read the reply to hold it" 1
+    # The string is named by its index, never by its path: a path holds the reply's keys, which may
+    # be the secret, and a command line can be read by other processes.
+    jq -j --argjson i "$i" '[paths(strings)][$i] as $p | getpath($p)' "$work/reply.json" > "$work/held.value" \
+      || die "cannot read the reply to hold it" 1
     hit="$(vetdd_find_secrets judge-reply < "$work/held.value")" || hit=x
     [ -n "$hit" ] || hit="$(vetdd_encoded_runs "$work/held.value" "$jdir" "$work/prompt.txt")" || hit=x
     [ -z "$hit" ] || idx="$(jq -c --argjson i "$i" '. + [$i]' <<< "$idx")"

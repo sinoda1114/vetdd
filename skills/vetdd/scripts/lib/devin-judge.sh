@@ -671,10 +671,14 @@ d_refuse_workspace() {
 }
 
 # d_recheck: d_refuse_workspace again right before a devin call (a setting may have appeared since
-# the last one); set fallback_reason and return 1 when it refuses.
+# the last one), and d_cred_servers on the login copy devin will read (an earlier devin call may have
+# rewritten it to name another server); set fallback_reason and return 1 when either refuses.
 d_recheck() {
   d_why="$(d_refuse_workspace)"
   [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }
+  [ -n "${d_root:-}" ] || return 0
+  d_why="$(d_cred_servers "$d_root/data/devin/credentials.toml")" \
+    || { fallback_reason="devin's login copy, as devin left it before its next call, names a server outside Cognition's domains or one that is not https (or cannot be read), in $(printf '%s' "$d_why" | vetdd_printable), so the judge input does not go to it; devin is not used"; return 1; }
 }
 
 # d_check_work: stop the run (exit 3) when the codex fallback's input ($work) changed since its

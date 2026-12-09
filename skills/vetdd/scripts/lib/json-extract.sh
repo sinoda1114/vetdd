@@ -12,7 +12,8 @@
 # separated by spaces) set, the last candidate holding all those keys wins over a later one that does
 # not (a quoted "{}" after the verdict); the keys only rank, so the last object is still the answer when
 # none has them all. An object inside a "{" span that does not parse (a verdict with a stray comma) is
-# part of that broken object and no candidate, unless it has all the keys; nothing after a "{" that
+# part of that broken object and no candidate, unless it has all the keys and the broken span is prose
+# (it does not open with a quoted key, as "{so: ...}"); nothing after a "{" that
 # opens a key ("{" then a quoted key and ":") but never closes is a candidate (it is inside it). Input past 1 MiB yields no
 # object (return 1: the judge falls back): a cut would lose where an array opened, and its elements
 # would read as top-level objects. The work is bounded, so a hostile output (closed but
@@ -49,6 +50,12 @@ vetdd_last_json_object() {
     # key, and ":". Everything after it is inside it (a verdict nested in a result object cut off
     # before its closing brace), never a reply of its own. Prose ("{progress", "{x}") is not.
     my $inobj = $n + 1;
+    # $objlike: whether a JSON-like object starts at a position ("{", a quoted key, and ":").
+    my $objlike = sub { substr($s, $_[0], 4096) =~ /^\{\s*"(?:[^"\\]|\\.)*"\s*:/ };
+    # $jbroken: where the last JSON-like "{" span that did not parse ends (a result object with a
+    # trailing comma). Nothing inside it is a candidate, an object with all the keys included: only
+    # a "{" span of prose ("{so: ...}") lets one through.
+    my $jbroken = -1;
     my $objend = sub {
       my ($q) = @_; my ($d, $ins, $esc) = (0, 0, 0); my $lim = $q + (1 << 18); $lim = $n if $lim > $n;
       for (my $k = $q; $k < $lim; $k++) {
@@ -98,7 +105,7 @@ vetdd_last_json_object() {
         }
         # A JSON-like array that never closes was cut off: nothing after it is a candidate.
         $inarr = $i if $c eq "[" && $inarr > $n && $jsonlike->($i);
-        $inobj = $i if $c eq "{" && $inobj > $n && substr($s, $i, 4096) =~ /^\{\s*"(?:[^"\\]|\\.)*"\s*:/;
+        $inobj = $i if $c eq "{" && $inobj > $n && $objlike->($i);
         $i++; next }
       my $span = substr($s, $i, $j - $i + 1);
       $decoded += length $span; exit 1 if $decoded > 8 * (1 << 20);
@@ -113,7 +120,7 @@ vetdd_last_json_object() {
         $span = $fx if defined $v;
       }
       if (defined $v) {
-        if (ref $v eq "HASH" && $i < $inarr && $i < $inobj && $i > $arrend) {
+        if (ref $v eq "HASH" && $i < $inarr && $i < $inobj && $i > $arrend && $i > $jbroken) {
           $best = $span if $i > $broken;
           my $have = grep { exists $v->{$_} } @keys;
           if (@keys && $have == @keys) { $keyed = $span; $partial = undef; $badlate = 0 }
@@ -121,6 +128,7 @@ vetdd_last_json_object() {
         }
         $i = $j + 1; next }
       $broken = $j if $c eq "{" && $j > $broken;
+      $jbroken = $j if $c eq "{" && $j > $jbroken && $objlike->($i);
       $arrend = $j if $c eq "[" && $j > $arrend && $jsonlike->($i);
       $badlate = 1 if $c eq "{" && defined $keyed && grep { $span =~ /"\Q$_\E"\s*:/ } @keys;
       $i++;
