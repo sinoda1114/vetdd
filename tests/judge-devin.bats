@@ -1721,7 +1721,7 @@ folds_long_s() {
   local rtop otop
   rtop="$(git -C "${CAND%/*}" rev-parse --show-toplevel 2>/dev/null)" || rtop=""
   otop="$(git -C "$(dirname "$OUT")" rev-parse --show-toplevel 2>/dev/null)" || otop=""
-  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} "$TMPDIR" "$CAND" "${CAND%/*}" ${rtop:+"$rtop"} "$(dirname "$OUT")" ${otop:+"$otop"})"
+  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} "$TMPDIR" "$CAND" "${CAND%/*}" ${rtop:+"$rtop"} "$(dirname "$OUT")" ${otop:+"$otop"} "$PROJ")"
   # The same folders through the data volume firmlink, then /.vol (macOS).
   if [ -d /System/Volumes/Data ]; then
     deny="$(printf '%s\n' "$deny"; printf '%s\n' "$deny" | grep -v '^/System/Volumes/Data/' | sed 's#^#/System/Volumes/Data#')"
@@ -2636,4 +2636,26 @@ TABLE
     p="$(cd "$p" && pwd -P)"
     grep -qxF "(deny file-read* (subpath \"$p\"))" "$SBX/seen.sb" || { echo "$p not denied"; grep deny "$SBX/seen.sb"; false; }
   done
+}
+
+@test "r26: devin's login copy is made under TMPDIR's real path, the one whose ancestors were checked, not through a link" {
+  local real="$BATS_TEST_TMPDIR/realtmp" link="$BATS_TEST_TMPDIR/linktmp" w="$BATS_TEST_TMPDIR/cpwrap" realcp
+  mkdir -m 700 "$real"; ln -s "$real" "$link"
+  realcp="$(command -v cp)"; mkdir -p "$w"
+  printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */root/data/devin/credentials.toml) echo "$a" >> "%s/copied";; esac; done\nexec "%s" "$@"\n' "$w" "$realcp" > "$w/cp"
+  chmod +x "$w/cp"
+  TMPDIR="$link" PATH="$w:$PATH" run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -s "$w/copied" ] || { echo "no copy seen"; false; }
+  case "$(cat "$w/copied")" in "$(cd "$real" && pwd -P)"/*) ;; *) cat "$w/copied"; false ;; esac
+}
+
+@test "r26: the git root the judge logs go to is denied to devin's reads when --out is outside any repository" {
+  local o="$BATS_TEST_TMPDIR/outside"
+  mkdir -p "$o"
+  cd "$PROJ"
+  "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$o/judge.json" \
+    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1 > "$BATS_TEST_TMPDIR/o.txt" 2>&1 || { cat "$BATS_TEST_TMPDIR/o.txt"; false; }
+  local p; p="$(cd "$PROJ" && pwd -P)"
+  grep -qxF "(deny file-read* (subpath \"$p\"))" "$SBX/seen.sb" || { grep deny "$SBX/seen.sb"; false; }
 }

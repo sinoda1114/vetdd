@@ -756,13 +756,17 @@ vetdd_devin_judge() {
     || { fallback_reason="devin is not logged in (no devin/credentials.toml in its data directory); run \`devin auth login\`"; return 1; }
   # The login is copied under TMPDIR: every directory above where it goes must be the user's own
   # (or root's) and writable by no one else, mode bits and access control lists, before the copy is
-  # made (a directory others can write could have its entries swapped under the copy).
-  d_why="$(d_dir_private "${TMPDIR:-/tmp}")"
+  # made (a directory others can write could have its entries swapped under the copy). TMPDIR is
+  # resolved to its real path once, and that path, the one checked, is where the private trees go: a
+  # link along TMPDIR cannot point them elsewhere after the check.
+  d_tmp="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" && [ -n "$d_tmp" ] \
+    || { fallback_reason="TMPDIR cannot be entered, so devin's login is not copied there and devin is not used"; return 1; }
+  d_why="$(d_dir_private "$d_tmp")"
   [ -z "$d_why" ] || { fallback_reason="$d_why, so devin's login is not copied there and devin is not used; set TMPDIR to a directory only you can write"; return 1; }
   # Fresh roots inside fresh private directories: nothing in them was there before this run.
-  dpriv="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-devin.XXXXXX")" || die "cannot create a temporary directory" 1
+  dpriv="$(mktemp -d "$d_tmp/vetdd-devin.XXXXXX")" || die "cannot create a temporary directory" 1
   dpriv="$(vetdd_abs_dir "$dpriv")"
-  dws="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-devin-ws.XXXXXX")" || die "cannot create a temporary directory" 1
+  dws="$(mktemp -d "$d_tmp/vetdd-devin-ws.XXXXXX")" || die "cannot create a temporary directory" 1
   dws="$(vetdd_abs_dir "$dws")"
   d_root="$dpriv/root"
   { [ ! -e "$d_root" ] && [ ! -L "$d_root" ] && [ ! -e "$dws/judge" ]; } || die "$d_root already exists" 1
@@ -819,14 +823,16 @@ $(d_cred_values "$d_cred")"
   [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }
   { cat "$work/prompt.txt" && printf '\n' && render_block 2; } > "$d_root/prompt.txt" \
     || die "cannot render the output contract of references/judge-prompt.md" 1
-  # The candidates, their run directory (variants.json), the output directory (the judge logs), and
-  # the git root of each are denied to devin's reads too: a candidate's text could name them.
+  # The candidates, their run directory (variants.json), the output directory, the git root of each,
+  # and the git root the judge logs go to ($root, judge.sh's) are denied to devin's reads too: a
+  # candidate's text could name them.
   d_odir="$(dirname "$out")"
   d_deny="$cand
 ${cand%/*}
 $(vetdd_git_isolated -C "${cand%/*}" rev-parse --show-toplevel 2>/dev/null)
 $d_odir
-$(vetdd_git_isolated -C "$d_odir" rev-parse --show-toplevel 2>/dev/null)"
+$(vetdd_git_isolated -C "$d_odir" rev-parse --show-toplevel 2>/dev/null)
+${root:-}"
   d_rc=0
   D_DENY="$d_deny" vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
     "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR:-/tmp}" || d_rc=$?
