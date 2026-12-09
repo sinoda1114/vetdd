@@ -69,7 +69,9 @@ vetdd_last_json_object() {
     my $jsonlike = sub {
       my $p = $_[0];
       return 0 unless substr($s, $p, 64) =~ /^\[\s*(?:[\[{"0-9-]|true\b|false\b|null\b)/;
-      if (substr($s, $p, 64) =~ /^(\[\s*)\{/) {
+      # A first element that is an object or a JSON-like array closes by its brackets and need not
+      # parse ([[1,2,], {...}]): its brackets decide.
+      if (substr($s, $p, 64) =~ /^(\[\s*)(?:\{|\[\s*(?:[\[{"0-9\]-]|true\b|false\b|null\b))/) {
         my $e = $objend->($p + length $1);
         return 0 if $e < 0;
         my $tail = substr($s, $e, 4096);
@@ -95,11 +97,16 @@ vetdd_last_json_object() {
         elsif ($ch eq "{" || $ch eq "[") { $d++ }
         elsif ($ch eq "}" || $ch eq "]") { $d--; if ($d == 0) { $j = $k; last } }
       }
+      # $top: this bracket is where a reply of its own could start (not inside an array, a JSON-like
+      # object that never closes or does not parse). Only there does an object count as a candidate,
+      # and only there does a broken one that names a key undo the verdict before it (a broken
+      # diagnostic inside an array after the verdict does not).
+      my $top = $i < $inarr && $i < $inobj && $i > $arrend && $i > $jbroken;
       if ($j < 0) {
         exit 1 if ++$open >= 500;
         # A "{" after the last keyed object that never closes but names a key (a corrected verdict
         # cut off before its closing brace) is no answer either: the provisional verdict is not kept.
-        if ($c eq "{" && defined $keyed) {
+        if ($c eq "{" && defined $keyed && $top) {
           my $rest = substr($s, $i); $walked += length $rest; exit 1 if $walked > 20_000_000;
           $badlate = 1 if grep { $rest =~ /"\Q$_\E"\s*:/ } @keys;
         }
@@ -120,7 +127,7 @@ vetdd_last_json_object() {
         $span = $fx if defined $v;
       }
       if (defined $v) {
-        if (ref $v eq "HASH" && $i < $inarr && $i < $inobj && $i > $arrend && $i > $jbroken) {
+        if (ref $v eq "HASH" && $top) {
           $best = $span if $i > $broken;
           my $have = grep { exists $v->{$_} } @keys;
           if (@keys && $have == @keys) { $keyed = $span; $partial = undef; $badlate = 0 }
@@ -130,7 +137,7 @@ vetdd_last_json_object() {
       $broken = $j if $c eq "{" && $j > $broken;
       $jbroken = $j if $c eq "{" && $j > $jbroken && $objlike->($i);
       $arrend = $j if $c eq "[" && $j > $arrend && $jsonlike->($i);
-      $badlate = 1 if $c eq "{" && defined $keyed && grep { $span =~ /"\Q$_\E"\s*:/ } @keys;
+      $badlate = 1 if $c eq "{" && $top && defined $keyed && grep { $span =~ /"\Q$_\E"\s*:/ } @keys;
       $i++;
     }
     # The keys only rank the candidates: an object missing one (a verdict without labels) is still

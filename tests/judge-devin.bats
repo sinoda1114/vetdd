@@ -2407,3 +2407,86 @@ W
   expect_fallback "server"
   [ ! -e "$D/seen.args" ] || { echo "devin judged"; false; }
 }
+
+@test "r23: json-extract: an element of an array whose first element is a broken array is no reply; a broken diagnostic inside an array after the verdict keeps it" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	[[1,2,], {"eval_id":"e","labels":{}}]\n
+1	Here: [["a",], {"eval_id":"e","labels":{}}\n
+{"eval_id":"e","labels":{}}	{"eval_id":"e","labels":{}}\n[{"eval_id":"x",}]\n
+{"eval_id":"e","labels":{}}	{"eval_id":"e","labels":{}}\nDiagnostics: [{"eval_id":"x",}, {"n": 2}]\n
+1	{"eval_id":"e","labels":{}}\n{"eval_id":"e","labels":{},}\n
+TABLE
+}
+
+@test "r23: the login values exclude quoted keys and comments; the values are still taken" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local f="$BATS_TEST_TMPDIR/c.toml"
+  printf '"api_server_settings_key" = "real-secret-0123456789"\n# note "commented-value-0123456789"\n[t]\n"other.quoted.key.name"."second-quoted-part" = \x27literal-secret-0123456789\x27\n' > "$f"
+  run d_cred_values "$f"
+  [[ "$output" == *"real-secret-0123456789"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"literal-secret-0123456789"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"api_server_settings_key"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"commented-value"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"other.quoted.key.name"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"second-quoted-part"* ]] || { echo "$output"; false; }
+}
+
+@test "r23: the login's server check reads hosts in any letter case and a scheme without its two slashes" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local f="$BATS_TEST_TMPDIR/c.toml" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    run d_cred_servers "$f"
+    if [ "$want" = ok ]; then
+      [ "$status" -eq 0 ] || { echo "[$input] refused: $output"; false; }
+    else
+      [ "$status" -eq 1 ] || { echo "[$input] passed"; false; }
+    fi
+  done <<'TABLE'
+ok	devin_webapp_host = "APP.DEVIN.AI"\n
+ok	api_server_url = "HTTPS://Server.Codeium.com"\n
+no	devin_webapp_host = "APP.EVIL.EXAMPLE"\n
+no	api_server_url = """https:/evil.example"""\n
+no	note = "https:evil.example"\n
+no	note = "https:\\\\\\\\evil.example"\n
+no	api_server_url = \x27\x27\x27evil.example\x27\x27\x27\n
+ok	note = "https:/server.codeium.com"\n
+TABLE
+}
+
+@test "r23: a reply quoting a codex login value is reported as a login value, not as devin's own credentials" {
+  printf '{"tokens":{"access_token":"codex-old-0123456789abcdef"}}\n' > "$HOME/.codex/auth.json"
+  printf '%s\n' "$HOME/.codex/auth.json" > "$D/codex_auth_path"
+  printf 'codex-old-0123456789abcdef' > "$D/leak"
+  echo codexupdate > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  [[ "$output" == *"a value of a login (devin's credentials or codex's auth.json)"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"devin's own credentials"* ]] || { echo "$output"; false; }
+}
+
+@test "r23: the outputs of auth status, plugins list, and --version are gone from devin's root before the judge run" {
+  mv "$D/devin" "$D/devin-real"
+  cat > "$D/devin" <<'W'
+#!/bin/sh
+d="$(cd "$(dirname "$0")" && pwd)"
+case "$1" in auth|plugins|--version) exec "$d/devin-real" "$@" ;; esac
+ls -A "$HOME/.." > "$d/seen.root_ls" 2>&1
+exec "$d/devin-real" "$@"
+W
+  chmod +x "$D/devin"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -s "$D/seen.root_ls" ] || false
+  if grep -E '^(auth|plugins|version)\.' "$D/seen.root_ls"; then false; fi
+}

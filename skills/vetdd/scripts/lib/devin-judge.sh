@@ -218,8 +218,9 @@ vetdd_devin_stop() {
 
 # d_cred_values <credentials file>...: the values of devin's credentials files, one per line, of 12
 # bytes or more, but not a URL (a server address is not a secret). Every TOML string anywhere in the
-# file is taken (multi-line, basic "...", and literal '...', so a value in an inline table, an array,
-# or a quoted key too), and every bare value after an "=" up to a space, comma, or bracket. Taking too
+# file is taken (multi-line, basic "...", and literal '...', so a value in an inline table or an
+# array too) but a quoted key and a comment, and every bare value after an "=" up to a space, comma,
+# or bracket. Taking too
 # much only adds values to match. Nothing when none can be read. With --urls first, the URL values
 # instead (the server a login is for), sorted.
 d_cred_values() {
@@ -230,12 +231,15 @@ d_cred_values() {
       $x =~ s/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([btnfr"\\])|[ \t]*\r?\n\s*)/defined $1 ? chr(hex $1) : defined $2 ? chr(hex $2) : defined $3 ? $m{$3} : ""/ge; utf8::encode($x); $x }
     for my $f (@ARGV) {
       open(my $h, "<", $f) or next; local $/; my $s = <$h>; next unless defined $s; my @v; our @u;
+      # A comment (a # outside any string, to the end of its line) holds no value devin reads. A
+      # quoted key (a one-line string followed by "=" or by "." of a dotted key) is a name, not a value.
+      $s =~ s{("""(?:\\.|[^\\])*?"""|\x27\x27\x27.*?\x27\x27\x27|"(?:\\.|[^"\\\n])*"|\x27[^\x27\n]*\x27)|#[^\n]*}{defined $1 ? $1 : ""}gse;
       # A basic string ("..." and """...""") is taken as written and with its TOML escapes decoded
       # (\u002d is "-"; a line-ending backslash in """...""" joins the lines), as devin reads the value.
       $s =~ s{"""\n?(.*?)"""}{push @v, $1, dec($1); " "}gse;
       $s =~ s{\x27\x27\x27\n?(.*?)\x27\x27\x27}{push @v, $1; " "}gse;
-      $s =~ s{"((?:\\.|[^"\\\n])*)"}{push @v, $1, dec($1); " "}ge;
-      $s =~ s{\x27([^\x27\n]*)\x27}{push @v, $1; " "}ge;
+      $s =~ s{"((?:\\.|[^"\\\n])*)"(?=([ \t]*[=.])?)}{push @v, $1, dec($1) unless defined $2; " "}ge;
+      $s =~ s{\x27([^\x27\n]*)\x27(?=([ \t]*[=.])?)}{push @v, $1 unless defined $2; " "}ge;
       push @v, $1 while $s =~ /=[ \t]*([^\s,\[\]{}#"\x27]+)/g;
       for (@v) { s/^\s+|\s+$//g; next if /\n/;
         if ($ENV{D_URLS}) { push @u, $_ if m{^https?://}i } elsif (length($_) >= 12 && !m{^https?://}i) { print "$_\n" } }
@@ -577,14 +581,20 @@ d_cred_servers() {
       my ($sch, $h) = ($1, $2); $h =~ s/^[^@]*@//;
       unless (lc($sch) eq "https" && $okhost->($h)) { print "a URL"; exit 1 }
     }
+    # A URL reader takes a special scheme with fewer slashes, or backslashes, as the same URL
+    # (https:/host, https:host, https:\\host): its host must pass too, in any letter case.
+    while ($t =~ m{\b(https?|wss?|ftp):[/\\]*([^\s"\x27\\/?#]*)}gi) {
+      my ($sch, $h) = ($1, $2); $h =~ s/^[^@]*@//;
+      unless (lc($sch) eq "https" && $okhost->($h)) { print "a URL"; exit 1 }
+    }
     # The host of a value shaped like a server without a scheme, each with an optional port and path:
     # an IP address ([v6] or dotted v4), a domain name, or a single name with a port (localhost:8080).
     # An IP address is never allowed.
     my $hostpart = sub { my $v = shift;
       return $1 if $v =~ m{^(\[[0-9a-fA-F:.]+\])(?::[0-9]+)?(?:/\S*)?$};
       return $1 if $v =~ m{^([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?::[0-9]+)?(?:/\S*)?$};
-      return $1 if $v =~ m{^([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\.?)(?::[0-9]+)?(?:/\S*)?$};
-      return $1 if $v =~ m{^([a-z0-9-]+):[0-9]+(?:/\S*)?$};
+      return $1 if $v =~ m{^([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\.?)(?::[0-9]+)?(?:/\S*)?$}i;
+      return $1 if $v =~ m{^([a-z0-9-]+):[0-9]+(?:/\S*)?$}i;
       return undef };
     while ($t =~ m{"""(.*?)"""|\x27\x27\x27(.*?)\x27\x27\x27|"((?:\\.|[^"\\\n])*)"|\x27([^\x27\n]*)\x27}gs) {
       my $v = defined $1 ? $1 : defined $2 ? $2 : defined $3 ? $3 : $4; $v =~ s/^\s+|\s+$//g;
@@ -592,10 +602,11 @@ d_cred_servers() {
       if (defined $h && !$okhost->($h)) { print "a host name"; exit 1 }
     }
     # A key whose name says it holds a server must hold an allowed one (or nothing), whatever its form.
-    while ($t =~ /^\s*"?([A-Za-z0-9_-]*(?:url|uri|host|server|endpoint|addr|address|domain|base|origin))"?\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27)/gim) {
-      my ($k, $v) = ($1, defined $2 ? $2 : $3); $v =~ s/^\s+|\s+$//g;
+    # Multi-line strings ("""...""", \x27\x27\x27...\x27\x27\x27) are values too.
+    while ($t =~ /^\s*"?([A-Za-z0-9_-]*(?:url|uri|host|server|endpoint|addr|address|domain|base|origin))"?\s*=\s*(?:"""(.*?)"""|\x27\x27\x27(.*?)\x27\x27\x27|"([^"]*)"|\x27([^\x27]*)\x27)/gims) {
+      my ($k, $v) = ($1, defined $2 ? $2 : defined $3 ? $3 : defined $4 ? $4 : $5); $v =~ s/^\s+|\s+$//g;
       next if $v eq "";
-      next if $v =~ m{^https://([^/?#]+)}i && $okhost->($1);
+      next if $v =~ m{^https:[/\\]*([^/\\?#]+)}i && $okhost->($1);
       my $h = $hostpart->($v);
       next if defined $h && $okhost->($h);
       print $k; exit 1;
@@ -886,6 +897,11 @@ $(d_cred_values "$d_cred")"
   # output, and it reaches <out>.meta.json.
   devin_version="$(head -n 1 "$d_root/version.out" 2>/dev/null)"
   printf '%s' "$devin_version" | grep -Eqx 'devin [0-9][0-9.]*( \([0-9A-Za-z._-]+\))?' || devin_version=""
+  # What auth status, plugins list, and --version printed (the account's tier, team, and org) is in
+  # devin's root, which its sandbox lets the judge read: it goes before the judge runs.
+  rm -f "$d_root/auth.out" "$d_root/auth.err" "$d_root/plugins.out" "$d_root/plugins.err" \
+    "$d_root/version.out" "$d_root/version.err" \
+    || { fallback_reason="the outputs of devin's checks could not be removed from its root before the judge run, so devin is not used"; return 1; }
   # The directories above the copy again, right before the judge run: a shared TMPDIR could have
   # gained a .devin since the first check.
   d_recheck || return 1
@@ -957,9 +973,9 @@ $(d_cred_values "$d_cred")"
   # quotes them stops the run even when it holds no verdict to keep.
   d_rc=0; d_has_cred "$d_root/answer.txt" || d_rc=$?
   if [ "$d_rc" -eq 0 ]; then
-    die "the judge's final answer quotes devin's own credentials; nothing of it was written to $out or kept" 8
+    die "the judge's final answer quotes a value of a login (devin's credentials or codex's auth.json); nothing of it was written to $out or kept" 8
   elif [ "$d_rc" -ne 1 ]; then
-    die "the judge's final answer could not be checked against devin's credentials; nothing of it was written to $out or kept" 8
+    die "the judge's final answer could not be checked against the login values (devin's credentials and codex's auth.json); nothing of it was written to $out or kept" 8
   fi
   VETDD_JSON_KEYS="eval_id run_id rubric_version labels" vetdd_last_json_object "$d_root/answer.txt" > "$work/reply.json" \
     || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's final answer (the last agent step of its export)"; return 1; }
@@ -969,10 +985,10 @@ $(d_cred_values "$d_cred")"
   d_rc=0; d_has_cred "$work/reply.json" || d_rc=$?
   if [ "$d_rc" -eq 0 ]; then
     rm -f "$work/reply.json"
-    die "the judge's reply quotes devin's own credentials; it was not written to $out, and nothing of it was kept" 8
+    die "the judge's reply quotes a value of a login (devin's credentials or codex's auth.json); it was not written to $out, and nothing of it was kept" 8
   elif [ "$d_rc" -ne 1 ]; then
     rm -f "$work/reply.json"
-    die "the judge's reply could not be checked against devin's credentials; it was not written to $out, and nothing of it was kept" 8
+    die "the judge's reply could not be checked against the login values (devin's credentials and codex's auth.json); it was not written to $out, and nothing of it was kept" 8
   fi
   return 0
 }
