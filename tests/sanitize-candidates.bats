@@ -852,3 +852,20 @@ exec /bin/mv "$@"'
     [ "$status" -ne 0 ] || { echo "$n: $output"; false; }
   done
 }
+
+@test "r21: devin, cognition, and windsurf are not redacted; --allow-words keeps them for the self-check" {
+  mkdir -p "$SRC/src"
+  printf 'import { think } from "./cognition";\n' > "$SRC/src/app.ts"
+  printf 'export const think = 1;\n' > "$SRC/src/cognition.ts"
+  run san --src "$SRC" --label c1 --dest "$DEST" --allow-words 'artifact/src/*:cognition'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$DEST/c1/artifact/src/cognition.ts" ] || { ls "$DEST/c1/artifact/src"; false; }
+  grep -q '"./cognition"' "$DEST/c1/artifact/src/app.ts"
+}
+
+@test "r21: a two-digit issue key (SWE-42) is left as written; swe-1.5 and swe-2-1-high are still redacted" {
+  printf 'fixes SWE-42; judged by swe-1.5 and swe-2-1-high\n' > "$SRC/NOTES.md"
+  run san --src "$SRC" --label c1 --dest "$DEST"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(cat "$DEST/c1/artifact/NOTES.md")" = "fixes SWE-42; judged by [redacted] and [redacted]" ] || { cat "$DEST/c1/artifact/NOTES.md"; false; }
+}

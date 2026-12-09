@@ -717,13 +717,19 @@ $(d_cred_values "$d_cred")"
   # servers, which the tool permissions do not stop: a copy holding one is not given to devin.
   # Marketplaces and other agents' plugin files too (.claude-plugin/marketplace.json,
   # .agents/plugins/api_marketplace.json, .cursor-plugin/plugin.json, gemini-extension.json, ...).
+  # find folds ASCII case only; the file system is asked too (APFS opens plugin.jſon as plugin.json).
   if [ -n "$(find "$d_ws" \( -iname plugin.json -o -iname marketplace.json -o -iname api_marketplace.json \
       -o -iname gemini-extension.json -o -iname .gemini-extension-install.json \
       -o \( -type d \( -iname .devin-plugin -o -iname .claude-plugin -o -iname .cursor-plugin -o -iname .codex-plugin \) \) \) \
-      -print 2>/dev/null | head -n 1)" ]; then
+      -print 2>/dev/null | head -n 1)" ] \
+    || [ -n "$(find "$d_ws" -type d -print0 2>/dev/null | d_fs_names plugin.json marketplace.json api_marketplace.json \
+      gemini-extension.json .gemini-extension-install.json .devin-plugin .claude-plugin .cursor-plugin .codex-plugin)" ]; then
     # A stop, not a fallback, as for a .devin in the copy: a candidate's file names must not choose
-    # the judge. The caller chooses (a codex model with --model, or a copy without it).
-    die "devin's copy holds a repository plugin (plugin.json, marketplace.json, api_marketplace.json, gemini-extension.json, .gemini-extension-install.json, or a .devin-plugin, .claude-plugin, .cursor-plugin, or .codex-plugin folder, in some letter case) whose hooks and MCP servers devin would load; a candidate's files must not choose the judge, so the run is stopped (judge it with a codex model named in --model, or without that file)" 3
+    # the judge. The caller chooses (a codex model with --model, unless only Cognition may get the
+    # input, or a copy without it).
+    if [ "${judge_fallback:-codex}" = none ]; then d_hint="judge it without that file"
+    else d_hint="judge it with a codex model named in --model, or without that file"; fi
+    die "devin's copy holds a repository plugin (plugin.json, marketplace.json, api_marketplace.json, gemini-extension.json, .gemini-extension-install.json, or a .devin-plugin, .claude-plugin, .cursor-plugin, or .codex-plugin folder, in some letter case) whose hooks and MCP servers devin would load; a candidate's files must not choose the judge, so the run is stopped ($d_hint)" 3
   fi
   d_why="$(d_refuse_workspace)"
   [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }

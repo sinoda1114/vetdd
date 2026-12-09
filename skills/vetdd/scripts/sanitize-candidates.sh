@@ -211,7 +211,7 @@ check_allow_words() {
     for w in ${words[@]+"${words[@]}"}; do
       lw="$(printf '%s' "$w" | tr 'A-Z' 'a-z')"
       # shellcheck disable=SC2086 # the default list is space-separated words
-      for r in $VETDD_MODEL_WORDS ${strip[@]+"${strip[@]}"}; do
+      for r in $VETDD_REDACT_WORDS ${strip[@]+"${strip[@]}"}; do
         [ "$(printf '%s' "$r" | LC_ALL=C tr 'A-Z' 'a-z')" = "$lw" ] || continue
         die "--allow-words '$v': '$w' is redacted (a model name or a strip word), so the copy never holds it; --allow-words only lets the self-check pass a word that stays"
       done
@@ -385,7 +385,7 @@ main() {
   trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
   words="$work/words"
   # shellcheck disable=SC2086 # the default list is space-separated words
-  vetdd_word_file "$words" $VETDD_MODEL_WORDS ${strip[@]+"${strip[@]}"} ${paths[@]+"${paths[@]}"}
+  vetdd_word_file "$words" $VETDD_REDACT_WORDS ${strip[@]+"${strip[@]}"} ${paths[@]+"${paths[@]}"}
   local w
   for w in ${strip[@]+"${strip[@]}"}; do
     [ "$(printf '%s' "$w" | LC_ALL=C tr 'A-Z' 'a-z')" = "$PLACEHOLDER_WORD" ] || printf '%s\n' "$w"

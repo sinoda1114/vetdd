@@ -16,7 +16,7 @@ setup() {
   # judge.sh reads every .codex/config.toml from the working directory up: not the developer's own.
   cd "$BATS_TEST_TMPDIR"
   unset VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT CODEX_HOME \
-    XDG_CONFIG_HOME XDG_DATA_HOME VETDD_DEVIN_TIMEOUT VETDD_JUDGE_KEEP_ENV
+    XDG_CONFIG_HOME XDG_DATA_HOME VETDD_DEVIN_TIMEOUT VETDD_JUDGE_KEEP_ENV VETDD_JUDGE_FALLBACK
   make_candidates
   printf '{"c1": "alpha-lane", "c2": "beta-lane"}\n' > "$BATS_TEST_TMPDIR/run/variants.json"
   RUBRIC="$BATS_TEST_TMPDIR/rubric.md"
@@ -2205,4 +2205,32 @@ folds_long_s() {
   [ "$status" -eq 3 ] || { echo "$output"; false; }
   [[ "$output" == *organisation* ]] || { echo "$output"; false; }
   [ ! -e "$C/seen.args" ] && [ ! -e "$D/seen.args" ]
+}
+
+@test "r21: a plugin file whose name the file system folds to plugin.json (plugin.jſon) stops the run (exit 3)" {
+  local d="$CAND/c1/artifact/.github/plugin"
+  mkdir -p "$d"
+  printf '{}\n' > "$d/plugin.jſon"
+  [ -e "$d/plugin.json" ] || skip "this file system does not fold Unicode case"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *plugin* ]] || { echo "$output"; false; }
+  [ ! -e "$C/seen.args" ] && [ ! -e "$D/seen.args" ]
+}
+
+@test "r21: with VETDD_JUDGE_FALLBACK=none the plugin stop does not suggest a codex model" {
+  mkdir -p "$CAND/c1/artifact/.cursor-plugin"
+  VETDD_JUDGE_FALLBACK=none run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *plugin* ]] || { echo "$output"; false; }
+  [[ "$output" != *"codex model"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"--model"* ]] || { echo "$output"; false; }
+}
+
+@test "r21: the tests do not take the caller's VETDD_MODEL_JUDGE or VETDD_JUDGE_FALLBACK" {
+  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" VETDD_MODEL_JUDGE=gpt-6.2-sol "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" "$BATS_TEST_DIRNAME/smoke-install.bats"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" VETDD_JUDGE_FALLBACK=none VETDD_MODEL_JUDGE=gpt-6.2-sol "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" -f '^fallback: devin is not logged in$' "$BATS_TEST_DIRNAME/judge-devin.bats"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"ok 1"* ]] || { echo "$output"; false; }
 }

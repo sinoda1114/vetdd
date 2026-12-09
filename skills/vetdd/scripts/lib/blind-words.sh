@@ -8,10 +8,14 @@ VETDD_FORBIDDEN_WORDS="eval test judge experiment rubric score compare benchmark
 # so no part of the name (-1-high) is left to tell the version or the setting. swe- matches only
 # in a model id's shape (swe_id below, dotted too: SWE-2.1; before a file extension or a suffix too:
 # swe-2-1-high.log, swe-2-1-high_report.md, swe-1.5-preview; and swe-grep): SWE-bench, a product
-# name, and SWE-1234 or SWE-42-fix-login, issue keys, are left as written. devin, cognition, and
-# windsurf name the default judge's tool and maker as codex and openai name the fallback's; a product
-# that uses one passes it with --allow-words <glob>:<word>.
-VETDD_MODEL_WORDS="claude opus sonnet haiku fable codex gpt- grok anthropic openai swe- devin cognition windsurf"
+# name, and SWE-1234, SWE-42, or SWE-42-fix-login, issue keys, are left as written.
+# VETDD_REDACT_WORDS are the ones sanitize-candidates.sh redacts. VETDD_MAKER_WORDS (devin, cognition,
+# windsurf: the default judge's tool and maker, as codex and openai name the fallback's) are not
+# redacted, since they are also a name, a word, or a file name a product uses (cognition.ts):
+# check-blind.sh refuses them, and a product that uses one passes it with --allow-words <glob>:<word>.
+VETDD_REDACT_WORDS="claude opus sonnet haiku fable codex gpt- grok anthropic openai swe-"
+VETDD_MAKER_WORDS="devin cognition windsurf"
+VETDD_MODEL_WORDS="$VETDD_REDACT_WORDS $VETDD_MAKER_WORDS"
 # Words that reveal a candidate's origin or the expected outcome to the judge (principle 6).
 # The judge knows it is judging, so the evaluation words above are not hidden from it.
 VETDD_ORIGIN_WORDS="variant baseline winner"
@@ -50,8 +54,8 @@ VETDD_AWK_LEAD='
     #   nothing, or a file extension (swe-2.1, swe-2-1.log);
     #   a setting, and then anything (swe-2-1-high, swe-2-1-high-fast, swe-2-1-high_report.md);
     #   with a version of two parts or more, "_" or "-" and anything (swe-1.5-preview, swe-2.1-codex).
-    # SWE-bench and issue keys (a number of three digits or more, SWE-1234; one number and words,
-    # SWE-42-fix-login) are no model id.
+    # SWE-bench and issue keys (a number of three digits or more, SWE-1234; two digits alone, SWE-42;
+    # one number and words, SWE-42-fix-login) are no model id.
     function swe_id(s, p,   n, t, r, v) {
       n = p
       while (substr(s, n, 1) ~ /[a-z0-9_.-]/) n++
@@ -61,6 +65,8 @@ VETDD_AWK_LEAD='
       if (!match(t, /^swe-[0-9][0-9]?([.-][0-9][0-9]?)*/)) return 0
       v = substr(t, 5, RLENGTH - 4); r = substr(t, RLENGTH + 1)
       if (r ~ /^[0-9]/) return 0
+      # A two-digit number alone (SWE-42, SWE-42.md) is an issue key: a version alone is one digit.
+      if (v ~ /^[0-9][0-9]$/ && (r == "" || r ~ /^[.]/)) return 0
       if (r == "" || r ~ /^[.][a-z][a-z0-9]*([.][a-z0-9]+)*$/) return 1
       if (r ~ /^-(lite|mini|low|medium|high|xhigh|max|fast)([._-]|$)/) return 1
       return (v ~ /[.-]/ && r ~ /^[_-]/)

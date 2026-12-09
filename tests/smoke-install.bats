@@ -8,7 +8,7 @@ load test_helper
 
 setup() {
   isolate_git
-  unset CODEX_HOME XDG_DATA_HOME XDG_CONFIG_HOME
+  unset CODEX_HOME XDG_DATA_HOME XDG_CONFIG_HOME VETDD_MODEL_JUDGE VETDD_MODEL_JUDGE_FALLBACK VETDD_MODEL_JUDGE_EFFORT VETDD_JUDGE_FALLBACK
   export CLAUDE_CONFIG_DIR="$HOME/.claude"
   "$BATS_TEST_DIRNAME/../install.sh" > "$BATS_TEST_TMPDIR/install.log" 2>&1 || true
   V="$CLAUDE_CONFIG_DIR/skills/vetdd/scripts"

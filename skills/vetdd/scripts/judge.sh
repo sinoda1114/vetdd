@@ -376,7 +376,7 @@ keep_login() {
 priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; d_work_modes=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 # The names the login checks read (vetdd_login_values) too: a caller's exported user_home or d_cred
 # never decides which logins a reply is checked against.
-user_home=""; jhome=""; d_judged=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
+user_home=""; jhome=""; d_judged=""; d_hint=""; d_cred=""; d_cred_init=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
 cleanup() {
   vetdd_devin_remove
   [ -z "$priv" ] || { keep_login; rm -rf "$priv"; }
@@ -429,7 +429,22 @@ codex_skills_off() {
   done
   [ -n "$py" ] || return 1
   "$py" -I -c '
-import sys, json, tomllib
+import sys, tomllib
+def tq(s):
+    # A TOML basic string in ASCII: a quote and a backslash escaped, every other character outside
+    # printable ASCII (a control character, DEL, one outside the BMP) as \uXXXX or \UXXXXXXXX.
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if ch in "\"\\":
+            out.append("\\" + ch)
+        elif 0x20 <= o < 0x7f:
+            out.append(ch)
+        elif o > 0xFFFF:
+            out.append("\\U%08X" % o)
+        else:
+            out.append("\\u%04X" % o)
+    return "\"" + "".join(out) + "\""
 try:
     with open(sys.argv[1], "rb") as f:
         c = tomllib.load(f)
@@ -446,8 +461,7 @@ for t in lists:
     for e in cfg if isinstance(cfg, list) else []:
         if not isinstance(e, dict) or e.get("enabled") is not False:
             continue
-        # json.dumps writes ASCII with \\uXXXX escapes, which TOML reads the same way.
-        keys = ["%s = %s" % (k, json.dumps(e[k])) for k in ("name", "path") if isinstance(e.get(k), str)]
+        keys = ["%s = %s" % (k, tq(e[k])) for k in ("name", "path") if isinstance(e.get(k), str)]
         if keys:
             item = "{" + ", ".join(keys + ["enabled = false"]) + "}"
             if item not in out:

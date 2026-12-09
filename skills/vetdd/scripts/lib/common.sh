@@ -149,3 +149,18 @@ VETDD_ABANDONED_JQ='
      and ((.[0] | has("replaced_by") | not) or (.[0].replaced_by | sid and . != $slice))
   then .[0] | .cause + (if has("replaced_by") then ", replaced by " + .replaced_by else "" end)
   else error("not a mark") end'
+
+# vetdd_judge_choices <scripts dir> <program name>: after a printed judge.sh command (the default:
+# Devin, with codex when Devin cannot start), name the narrower choices SKILL.md Q4 can make, which
+# no script can read: the --model to add when only OpenAI may get the input, and the form to run
+# when only Cognition may.
+vetdd_judge_choices() {
+  local fb jm
+  fb="$("$1/models.sh" judge-fallback 2>/dev/null)" || fb=gpt-6.2-sol
+  jm="$("$1/models.sh" judge 2>/dev/null)" || jm=""
+  printf '%s: if Q4 authorized only OpenAI, add --model %s to it' "$2" "$fb"
+  case "$jm" in
+    [sS][wW][eE]-*) printf '; if only Cognition, run it as VETDD_JUDGE_FALLBACK=none %q ... --model %s' "$1/judge.sh" "$jm" ;;
+  esac
+  printf '\n'
+}

@@ -195,3 +195,4 @@ printf 'next: %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> -
 for a in ${allow[@]+"${allow[@]}"}; do printf ' --allow-secrets %q' "$a"; done
 for a in ${awords[@]+"${awords[@]}"}; do printf ' --allow-words %q' "$a"; done
 printf '\n'
+vetdd_judge_choices "$here" arena-layout.sh
