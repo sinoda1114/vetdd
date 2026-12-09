@@ -3445,3 +3445,70 @@ TABLE
   [ "$status" -eq 0 ] || { echo "status $status: $output"; false; }
   [[ "$output" == *"more runs than can be checked"* ]] || { echo "no hit: $output"; false; }
 }
+
+# --- Review round 37 (2026-12-10) ---
+
+# bats test_tags=no-devin
+@test "r37: a run the judge input holds only as a file name (a test file it cites) is no encoded secret" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local in="$BATS_TEST_TMPDIR/in" f="$BATS_TEST_TMPDIR/reply.json"
+  mkdir -p "$in/c1/artifact/tests"
+  printf 'package x\n' > "$in/c1/artifact/tests/TestHTTPAPIv2ReturnsJSONForJWTAuthorizationFailure.go"
+  printf '{"reason":"c1/artifact/tests/TestHTTPAPIv2ReturnsJSONForJWTAuthorizationFailure.go covers it"}\n' > "$f"
+  run vetdd_encoded_runs "$f" "$in"
+  [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "status $status: $output"; false; }
+  # Split into pieces across strings too.
+  printf '{"a":"TestHTTPAPIv2Returns","b":"JSONForJWTAuthorizationFailure"}\n' > "$f"
+  run vetdd_encoded_runs "$f" "$in"
+  [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "pieces: status $status: $output"; false; }
+  # A run in neither a file nor a name is still found.
+  printf '{"reason":"Xk9QmZ2pLw7RtB4vHn3JsD8fGq1YcK6ePz5MxW0a"}\n' > "$f"
+  run vetdd_encoded_runs "$f" "$in"
+  [ -n "$output" ] || { echo "not found"; false; }
+}
+
+# linux_acl_stubs <getfacl output file> [getfacl exit code]: a uname that says Linux, an id that says
+# uid 501, and a getfacl that prints the file (and exits with the code), on PATH.
+linux_acl_stubs() {
+  local b="$BATS_TEST_TMPDIR/aclbin"
+  mkdir -p "$b"
+  printf '#!/bin/sh\necho Linux\n' > "$b/uname"
+  printf '#!/bin/sh\ncase "$1" in -u) echo 501 ;; -un) echo me ;; -g) echo 20 ;; *) /usr/bin/id "$@" ;; esac\n' > "$b/id"
+  printf '#!/bin/sh\ncat "%s"\nexit %s\n' "$1" "${2:-0}" > "$b/getfacl"
+  printf '#!/bin/sh\nexit 0\n' > "$b/setfacl"
+  chmod +x "$b"/*
+  PATH="$b:$PATH"
+}
+
+# bats test_tags=no-devin
+@test "r37: on Linux, d_acl_ok compares user entries with the user id only: a group entry with write is refused whatever its id" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local g="$BATS_TEST_TMPDIR/getfacl.out" want line
+  while IFS=$'\t' read -r want line; do
+    printf '# file: x\nuser::rwx\n%s\ngroup::r-x\nother::r-x\n' "$line" > "$g"
+    ( linux_acl_stubs "$g"; d_acl_ok "$BATS_TEST_TMPDIR" ) && got=ok || got=refused
+    [ "$got" = "$want" ] || { echo "[$line] gave $got"; false; }
+  done <<'TABLE'
+ok	user:501:rwx
+ok	user:0:rwx
+refused	user:502:rwx
+refused	group:501:rwx
+refused	group:0:rwx
+ok	group:502:r-x
+ok	mask::rwx
+TABLE
+}
+
+# bats test_tags=no-devin
+@test "r37: on Linux, d_acl_clear says the list could not be removed when getfacl fails or prints nothing" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local g="$BATS_TEST_TMPDIR/getfacl.out" out
+  : > "$g"
+  out="$(linux_acl_stubs "$g" 1; d_acl_clear "$BATS_TEST_TMPDIR")"
+  [[ "$out" == *"could not be removed"* ]] || { echo "failed getfacl: [$out]"; false; }
+  out="$(linux_acl_stubs "$g" 0; d_acl_clear "$BATS_TEST_TMPDIR")"
+  [[ "$out" == *"could not be removed"* ]] || { echo "empty getfacl: [$out]"; false; }
+  printf '# file: x\nuser::rwx\ngroup::r-x\nother::r-x\n' > "$g"
+  out="$(linux_acl_stubs "$g" 0; d_acl_clear "$BATS_TEST_TMPDIR")"
+  [ -z "$out" ] || { echo "clean list: [$out]"; false; }
+}

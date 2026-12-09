@@ -148,3 +148,11 @@ EVAL="$BATS_TEST_DIRNAME/../skills/vetdd/modes/eval.md"
 @test "r29: eval calibration names the providers Q4 authorized through VETDD_JUDGE_PROVIDERS" {
   grep '^2\. \*\*Calibrate the rubric\*\*' "$EVAL" | grep -q 'VETDD_JUDGE_PROVIDERS'
 }
+
+@test "r37: eval step 6 says a reply put back by hand is graded again before step 8 decides; step 8 reads an old record's family as its judge_engine" {
+  local b
+  b="$(grep '^6\. \*\*Judge\.\*\*' "$EVAL")"
+  [[ "$b" == *"A reply put back by hand has no \`judge.json.meta.json\`"*"grade the run again before step 8 decides on it"* ]] || { echo "$b"; false; }
+  b="$(grep '^8\. \*\*Decide\.\*\*' "$EVAL")"
+  [[ "$b" == *"has no \`judge_engine\`: read its \`family: \"codex\"\` as \`judge_engine: \"codex\"\`"* ]] || { echo "$b"; false; }
+}

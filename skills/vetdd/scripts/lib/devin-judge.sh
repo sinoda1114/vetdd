@@ -537,7 +537,8 @@ d_has_cred() {
 # "/", "_", and "-" end a run, so a path or an identifier with separators passes too.
 # With <path>... after <file>, a run found as written in one of them (the judge's input: a test name
 # with acronyms such as TestHTTPHandlerReturns404WhenJWTTokenIsExpiredV2 that the evidence quotes) is
-# no secret read outside the copy and is left out. A run split into pieces is found too: runs of 8
+# no secret read outside the copy and is left out, and so is one in the name of a file or folder under
+# a <path> that is a folder. A run split into pieces is found too: runs of 8
 # or more of those letters, read in order and joined (2 to 8 of them, whatever text sits between),
 # that make such a run; it is left out when each piece with upper case in it, other than a word
 # (Word, WORD), is found as written in <path>.... Pieces under 8 characters, pieces out of order, and
@@ -550,6 +551,10 @@ vetdd_encoded_runs() (
   set -o pipefail
   f="$1"; shift
   d_enc_in=("$@")
+  # The paths of the input's files and folders: a run there (a test file the judge cites by name) is
+  # in the input too. Read once, kept in memory, matched in the shell (never an argument).
+  d_enc_names=""
+  for x in "$@"; do [ ! -d "$x" ] || d_enc_names="$d_enc_names$(find "$x" -print 2>/dev/null)"$'\n'; done
   perl -0777 -ne '
     sub shaped { my $x = shift; my $u = () = $x =~ /[A-Z]/g;
       $x =~ /[a-z]/ && $x =~ /[0-9]/ && $u >= 0.25 * length($x) }
@@ -584,6 +589,7 @@ vetdd_encoded_runs() (
           fi
           for p; do
             case "$checked" in *$'\n'"$p"$'\n'*) continue ;; esac
+            case "$d_enc_names" in *"$p"*) checked="$checked$p"$'\n'; continue ;; esac
             if [ "${#d_enc_in[@]}" -eq 0 ]; then hit="$what"; break; fi
             greps=$((greps + 1))
             if [ "$greps" -gt "$d_enc_greps" ]; then hit="encoded-run: more runs than can be checked against the input ($d_enc_greps)"; break; fi
@@ -755,16 +761,23 @@ d_acl_clear() {
       || printf "an access control list on a temporary folder could not be removed"
   elif command -v getfacl >/dev/null 2>&1; then
     command -v setfacl >/dev/null 2>&1 && setfacl -b -k "$1" 2>/dev/null
-    getfacl -pn "$1" 2>/dev/null | awk -F: '/^#/ || NF < 3 { next } $1 == "default" || ($2 != "" && $1 != "mask") { found = 1 } END { exit found }' \
+    # A getfacl that fails or lists nothing (not even the owner's entry) is no proof the list is gone.
+    local out
+    if ! out="$(getfacl -pn "$1" 2>/dev/null)" || ! printf '%s\n' "$out" | grep -q '^user::'; then
+      printf "an access control list on a temporary folder could not be removed (getfacl could not list it afterwards)"
+      return 0
+    fi
+    printf '%s\n' "$out" | awk -F: '/^#/ || NF < 3 { next } $1 == "default" || ($2 != "" && $1 != "mask") { found = 1 } END { exit found }' \
       || printf "an access control list on a temporary folder could not be removed"
   fi
 }
 
 # d_acl_ok <dir>: no access control list entry on <dir> lets anyone but the user or root add, delete,
 # write, or take over entries (as install.sh's acl_ok). On macOS the list is read with /bin/ls -lde
-# (one that cannot be read is not ok); on Linux with getfacl when there is one, where a named user or
-# group entry, or a default one, with write is refused (the mask is not applied: refusing more is the
-# safe side). Elsewhere only the mode bits are checked.
+# (one that cannot be read is not ok); on Linux with getfacl when there is one, where a named user
+# entry other than the user or root, any named group entry (a group id is not a user id, and other
+# users may be in the group), or a default entry, with write is refused (the mask is not applied:
+# refusing more is the safe side). Elsewhere only the mode bits are checked.
 d_acl_ok() {
   local out me
   me="$(id -un 2>/dev/null)" || return 1
@@ -779,7 +792,8 @@ d_acl_ok() {
     printf '%s\n' "$out" | awk -F: -v u="$(id -u)" '
       /^#/ || NF < 3 { next }
       $1 == "default" && $NF ~ /w/ { found = 1 }
-      ($1 == "user" || $1 == "group") && $2 != "" && $2 != u && $2 != "0" && $3 ~ /w/ { found = 1 }
+      $1 == "user" && $2 != "" && $2 != u && $2 != "0" && $3 ~ /w/ { found = 1 }
+      $1 == "group" && $2 != "" && $3 ~ /w/ { found = 1 }
       END { exit found }'
   fi
 }
