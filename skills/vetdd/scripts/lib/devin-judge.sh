@@ -47,13 +47,13 @@ vetdd_abs_exe() {
   printf '%s\n' "$p"
 }
 
-# vetdd_devin_sandbox_profile <devin> <file> <root> <copy> <prompt> <home> <user temp dir> [<tmpdir>]:
+# vetdd_devin_sandbox_profile <devin> <file> <root> <copy> <prompt> <home> <user temp dir> [<tmpdir> [<more>...]]:
 # write a sandbox-exec profile to <file> (a new file). Starting a program is denied except <devin> itself and
 # its real path (devin 3000.16.16 under it starts no MCP server and no bash, and answers with its read
 # tools as usual; measured). Writing is denied except in <root> (devin's home, config, data, tmp,
 # prompt, and export) and a few devices. Reading is denied under <home>, the password database's home,
-# /Users, /Volumes, /private/tmp, <user temp dir>, and <tmpdir> (the TMPDIR this run made its trees in:
-# other runs, worktrees, and the codex fallback's input live there), then allowed back for <root>, <copy>, <devin>'s own file (as given and real: a single-file devin under a denied temporary folder still starts), and <prompt>; the last matching rule wins.
+# /Users, /Volumes, /private/tmp, <user temp dir>, <tmpdir> (the TMPDIR this run made its trees in:
+# other runs, worktrees, and the codex fallback's input live there), and each <more>, then allowed back for <root>, <copy>, <devin>'s own file (as given and real: a single-file devin under a denied temporary folder still starts), and <prompt>; the last matching rule wins.
 # Each path is named as given and as its real path, and under /System/Volumes/Data (with /.vol)
 # where those exist. What stays readable is the system's folders and
 # anything outside those (a repository outside HOME that this run does not use, for one).
@@ -63,17 +63,17 @@ vetdd_abs_exe() {
 # /Users, or /Volumes, where it could not read itself; 1 when the file cannot be written.
 vetdd_devin_sandbox_profile() {
   perl -MCwd=realpath -MFile::Spec -MFcntl=O_WRONLY,O_CREAT,O_EXCL -e '
-    my ($bin, $out, $root, $ws, $pf, $home, $utmp, $tmp) = @ARGV;
+    my ($bin, $out, $root, $ws, $pf, $home, $utmp, $tmp, @more) = @ARGV;
     sub canon { my $p = File::Spec->canonpath(File::Spec->rel2abs($_[0])); $p }
     sub both { my %s; grep { $_ ne "" && $_ ne "/" && !$s{$_}++ }
       map { my $a = canon($_); my $r = realpath($a); ($a, defined $r ? canon($r) : ()) } grep { defined && $_ ne "" } @_ }
     my $pw = (getpwuid($<))[7];
     my @names = do { my %s; grep { !$s{$_}++ } ($bin, grep { defined } realpath($bin)) };
     my @w = both($root); my @c = both($ws); my @l = both($pf);
-    # D_DENY (one path per line): more folders to deny, the candidates, their run directory, its git
-    # root, and the output directory and its git root (variants.json and the judge logs live there).
-    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", $utmp, $tmp,
-      split /\n/, ($ENV{D_DENY} // ""));
+    # @more (one argument each, so a newline in a name stays in it and is refused below): more folders
+    # to deny, the candidates, their run directory, its git root, and the output directory and its git
+    # root (variants.json and the judge logs live there).
+    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", $utmp, $tmp, @more);
     # The same folders by their other names: through the data volume firmlink and by inode under
     # /.vol. The sandbox refuses those already (it checks the file, not the name); listing them
     # keeps that true should it ever go by the name.
@@ -581,7 +581,8 @@ d_cred_servers() {
     # anything is searched. Strings are kept whole, multi-line ones and a # inside one included.
     $t =~ s{("""(?:\\.|[^\\])*?"""|\x27\x27\x27.*?\x27\x27\x27|"(?:\\.|[^"\\\n])*"|\x27[^\x27\n]*\x27)|#[^\n]*}{defined $1 ? $1 : ""}gse;
     $t =~ s/\\u([0-9a-fA-F]{4})/chr hex $1/ge; $t =~ s/\\U([0-9a-fA-F]{8})/chr hex $1/ge;
-    $t =~ s/\\\r?\n\s*//g;
+    # A line continuation (a backslash, then spaces or tabs, then the end of the line) joins its lines.
+    $t =~ s/\\[ \t]*\r?\n\s*//g;
     my $okhost = sub { my $h = lc shift; $h =~ s/:[0-9]+$//; $h =~ s/\.$//;
       $h =~ /^(?:[a-z0-9-]+\.)*(?:codeium\.com|devin\.ai|windsurf\.com|cognition\.ai)$/ };
     while ($t =~ m{([A-Za-z][A-Za-z0-9+.-]*)://([^\s"\x27\\/?#]*)}g) {
@@ -827,15 +828,11 @@ $(d_cred_values "$d_cred")"
   # and the git root the judge logs go to ($root, judge.sh's) are denied to devin's reads too: a
   # candidate's text could name them.
   d_odir="$(dirname "$out")"
-  d_deny="$cand
-${cand%/*}
-$(vetdd_git_isolated -C "${cand%/*}" rev-parse --show-toplevel 2>/dev/null)
-$d_odir
-$(vetdd_git_isolated -C "$d_odir" rev-parse --show-toplevel 2>/dev/null)
-${root:-}"
   d_rc=0
-  D_DENY="$d_deny" vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
-    "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR:-/tmp}" || d_rc=$?
+  vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
+    "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR:-/tmp}" \
+    "$cand" "${cand%/*}" "$(vetdd_git_isolated -C "${cand%/*}" rev-parse --show-toplevel 2>/dev/null)" \
+    "$d_odir" "$(vetdd_git_isolated -C "$d_odir" rev-parse --show-toplevel 2>/dev/null)" "${root:-}" || d_rc=$?
   case "$d_rc" in
     0) ;;
     2) fallback_reason="devin's sandbox profile cannot name its paths (one holds a character outside printable ASCII, a quote, or a backslash, or devin's writable root holds its copy), so devin is not used"; return 1 ;;

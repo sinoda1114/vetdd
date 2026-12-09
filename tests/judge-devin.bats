@@ -2659,3 +2659,53 @@ TABLE
   local p; p="$(cd "$PROJ" && pwd -P)"
   grep -qxF "(deny file-read* (subpath \"$p\"))" "$SBX/seen.sb" || { grep deny "$SBX/seen.sb"; false; }
 }
+
+@test "r27: a candidates folder whose name holds a newline is never split out of devin's read denials; devin is not used" {
+  local c="$BATS_TEST_TMPDIR/cand"$'\n'"side"
+  mkdir -p "$c"
+  cp -R "$CAND" "$c/candidates"
+  run "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$c/candidates" --out "$OUT" --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
+  [ ! -e "$SBX/seen.sb" ] || { echo "devin ran with:"; grep deny "$SBX/seen.sb"; echo "$output"; false; }
+}
+
+@test "r27: json-extract: an object inside an array whose comma is missing is one of its elements, never the answer" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	["note" {"eval_id":"e","labels":{}}]\n
+1	[3 {"eval_id":"e","labels":{}}]\n
+1	[{"a":1} {"eval_id":"e","labels":{}}]\n
+1	[[1] {"eval_id":"e","labels":{}}]\n
+1	["note"\n{"eval_id":"e","labels":{}}]\n
+{"eval_id":"e","labels":{}}	[3 files] {"eval_id":"e","labels":{}}\n
+{"eval_id":"e","labels":{}}	["note" word] {"eval_id":"e","labels":{}}\n
+{"eval_id":"e","labels":{}}	["note", {"eval_id":"x"}] {"eval_id":"e","labels":{}}\n
+TABLE
+}
+
+@test "r27: the login's server check joins a TOML line continuation with spaces or tabs after its backslash" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local f="$BATS_TEST_TMPDIR/c.toml" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    run d_cred_servers "$f"
+    if [ "$want" = ok ]; then
+      [ "$status" -eq 0 ] || { echo "[$input] refused: $output"; false; }
+    else
+      [ "$status" -eq 1 ] || { echo "[$input] passed"; false; }
+    fi
+  done <<'TABLE'
+ok	api_server_url = """https://server.\\\n    codeium.com"""\n
+ok	api_server_url = """https://server.\\  \n    codeium.com"""\n
+ok	api_server_url = """https://server.\\\x09\n    codeium.com"""\n
+no	api_server_url = """https://evil.\\  \n    example"""\n
+TABLE
+}
