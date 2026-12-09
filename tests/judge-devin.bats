@@ -253,6 +253,14 @@ fi
 if [ "$mode" = encoded ] || [ "$mode" = hexsha ]; then
   jq --arg t "$(cat "$d/leak")" '.disagreements = ["noted: " + $t]' "$d/reply.json"; exit 0
 fi
+if [ "$mode" = leaklines ]; then
+  # Each line of the file leak in a string of its own.
+  jq --rawfile t "$d/leak" '.disagreements = ($t | split("\n") | map(select(. != "") | "noted: " + .))' "$d/reply.json"; exit 0
+fi
+if [ "$mode" = quiet ]; then
+  # devin prints nothing; its final answer (the verdict) is only in the export.
+  cp "$d/reply.json" "$d/agentmsg"; exit 0
+fi
 if [ "$mode" = rawleak ]; then
   # A reply whose last object carries the JSON text in the file leak, as written (escapes kept).
   printf '{"note": %s}\n' "$(cat "$d/leak")"; exit 0
@@ -3126,4 +3134,101 @@ W
   TMPDIR="$base" run bash "$c/tests/run-bats.sh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ ! -e "$(cat "$BATS_TEST_TMPDIR/seen.tmp")" ] || { echo "kept without the flag"; false; }
+}
+
+# --- Review round 34 (2026-12-09) ---
+
+@test "r34: with VETDD_JUDGE_PROVIDERS unset, --model with a swe- model authorizes Cognition only: codex never runs, whatever stops Devin" {
+  unset VETDD_JUDGE_PROVIDERS
+  local m case want
+  while IFS=$'\t' read -r m case want; do
+    rm -rf "$C/seen.args" "$OUT" "$OUT.meta.json" "$D"/seen.* "$D/auth" "$D/mode"
+    case "$case" in
+      loggedout) echo out > "$D/auth"; run judge --model "$m" ;;
+      notfound) VETDD_DEVIN_BIN=vetdd-no-such-devin-binary run judge --model "$m" ;;
+      fail) echo fail > "$D/mode"; run judge --model "$m" ;;
+      fallbackcodex) VETDD_JUDGE_FALLBACK=codex run judge --model "$m" ;;
+    esac
+    [ "$status" -eq "$want" ] || { echo "$m $case: $output"; false; }
+    [ ! -e "$C/seen.args" ] || { echo "$m $case: codex ran: $output"; false; }
+    [ ! -e "$OUT" ] || { echo "$m $case: wrote $OUT"; false; }
+  done <<'TABLE'
+swe-2-1-high	loggedout	3
+swe-2-1-high	notfound	3
+swe-2-1-high	fail	3
+swe-2-1-high	fallbackcodex	2
+swe-2-1-xhigh	loggedout	3
+swe-2-1-xhigh	fallbackcodex	2
+TABLE
+}
+
+# bats test_tags=no-devin
+@test "r34: json-extract: a corrected verdict as an element of a list after the verdict (closed, broken, or cut off) undoes it; a list that names no key, or whose element does not parse, keeps it" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"e","labels":{},"winner":"c2"},]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: [{"winner":"c2"},]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"e","labels":{},"winner":"c2"}]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"winner":"c2"}, 3,]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"winner":"c2"}],]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"winner":"c2"}]]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"winner":"c2"}\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"file":"a.js"},]\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"file":"a.js"}]\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\nNotes: [1, 2,]\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"x",}]\n
+{"eval_id":"e","labels":{},"winner":"c2"}	[{"winner":"c1"},]\n{"eval_id":"e","labels":{},"winner":"c2"}\n
+TABLE
+}
+
+@test "r34: devin that prints nothing but leaves its final answer in the export is read from the export" {
+  echo quiet > "$D/mode"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+  [ ! -e "$C/seen.args" ]
+}
+
+@test "r34: a base64-shaped run split over strings of the reply holds those strings, not the whole reply" {
+  printf 'Xk9QmZ2pLw7RtB4v\nHn3JsD8fGq1YcK6e\nPz5MxW0aTu2NbV7r\n' > "$D/leak"
+  echo leaklines > "$D/mode"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  local held="${LOG%.log}.reply.json" p
+  [ -s "$held" ]
+  for p in Xk9QmZ2pLw7RtB4v Hn3JsD8fGq1YcK6e Pz5MxW0aTu2NbV7r; do
+    if grep -q "$p" "$held"; then cat "$held"; false; fi
+  done
+  [ "$(jq -r '.held' "$held")" = null ] || { cat "$held"; false; }
+  jq -e '.labels' "$held" > /dev/null || { cat "$held"; false; }
+  [ "$(jq -r '[.disagreements[] | select(startswith("[held: "))] | length' "$held")" = 3 ] || { cat "$held"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r34: tests/run-bats.sh exits with the code of the signal that stopped it (TERM 143, HUP 129)" {
+  local c="$BATS_TEST_TMPDIR/co" base="$BATS_TEST_TMPDIR/base" sig want pid rc
+  mkdir -p "$c/tests" "$c/node_modules/.bin" "$base" && chmod 700 "$base"
+  cp "$BATS_TEST_DIRNAME/run-bats.sh" "$c/tests/" && cp -R "$BATS_TEST_DIRNAME/helpers" "$c/tests/"
+  ln -s "$BATS_TEST_DIRNAME/../skills" "$c/skills"
+  printf '#!/bin/sh\n: > "%s/started"\nsleep 2\n' "$BATS_TEST_TMPDIR" > "$c/node_modules/.bin/bats"
+  chmod +x "$c/node_modules/.bin/bats"
+  for sig in TERM:143 HUP:129; do
+    want="${sig#*:}"; sig="${sig%%:*}"
+    rm -f "$BATS_TEST_TMPDIR/started"
+    TMPDIR="$base" bash "$c/tests/run-bats.sh" 3>&- & pid=$!
+    local n=0
+    while [ ! -e "$BATS_TEST_TMPDIR/started" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    kill -s "$sig" "$pid"
+    rc=0; wait "$pid" || rc=$?
+    [ "$rc" -eq "$want" ] || { echo "$sig gave $rc"; false; }
+  done
 }

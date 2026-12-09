@@ -6,8 +6,9 @@
 # a judge model whose name starts with swe- (any case) runs on Devin, any other on codex. The
 # providers are enforced here (exit 2 before anything is sent): a swe- model runs only when cognition
 # is authorized, or when VETDD_JUDGE_PROVIDERS is unset and --model named it on this command line (an
-# inherited VETDD_MODEL_JUDGE never does); a codex model, and the codex fallback, only when openai is
-# (unset counts as openai). Without openai the fallback defaults to none. The author moved ChatGPT to a cheaper plan,
+# inherited VETDD_MODEL_JUDGE never does: that choice authorizes Cognition only, so codex is not its
+# fallback); a codex model, and the codex fallback, only when openai is (unset counts as openai).
+# Without openai the fallback defaults to none. The author moved ChatGPT to a cheaper plan,
 # SWE-2.1 is free on Devin CLI, and on the author's own benchmark (a general agent with a neutral
 # prompt) SWE-2.1 high tied GPT-6.2 Sol at finding vulnerabilities. When Devin cannot start (devin
 # missing, not logged in, a plugin installed, no sandbox profile, a workspace it must not start in),
@@ -218,11 +219,13 @@ case ",$providers," in *,cognition,*) to_cognition=1 ;; *) to_cognition="" ;; es
 case ",$providers," in *,openai,*) to_openai=1 ;; *) to_openai="" ;; esac
 if vetdd_is_devin_model "$model" && [ -z "$to_cognition" ]; then
   # Unset providers with --model naming a swe- model on this command line is the user's own choice of
-  # Cognition (SKILL.md Q4 before VETDD_JUDGE_PROVIDERS); anything else is not authorized.
+  # Cognition (SKILL.md Q4 before VETDD_JUDGE_PROVIDERS); anything else is not authorized. That choice
+  # names Cognition only: the openai that unset stands for is dropped, so codex never gets the input
+  # when Devin cannot deliver (VETDD_JUDGE_PROVIDERS=cognition,openai asks for that).
   if [ -n "${VETDD_JUDGE_PROVIDERS+set}" ] || [ -z "$model_named" ]; then
     die "the judge model $model runs on Devin, which sends the judge input to Cognition, but VETDD_JUDGE_PROVIDERS ($providers$([ -n "${VETDD_JUDGE_PROVIDERS+set}" ] || printf ', as unset')) does not authorize cognition; set VETDD_JUDGE_PROVIDERS=cognition (or cognition,openai) once SKILL.md Q4 authorized it"
   fi
-  to_cognition=1
+  to_cognition=1; to_openai=""; providers="cognition only, from --model with VETDD_JUDGE_PROVIDERS unset"
 fi
 if ! vetdd_is_devin_model "$model" && [ -z "$to_openai" ]; then
   die "the judge model $model runs on codex, which sends the judge input to OpenAI, but VETDD_JUDGE_PROVIDERS ($providers) does not authorize openai; pass --model with a swe- model (swe-2-1-high) or add openai once SKILL.md Q4 authorized it"
@@ -850,7 +853,8 @@ keep_held() {
 }
 
 # hold_reply <file>: write the reply to <file> (owner only) with every string value that holds a
-# secret shape or an encoded run replaced by "[held: N characters]"; when the result still holds one
+# secret shape or an encoded run replaced by "[held: N characters]" (a run split over several strings:
+# each string with a piece of it); when the result still holds one
 # (a key, a number), only why and how long: the reply is never kept whole.
 hold_max=500
 hold_reply() {
@@ -888,6 +892,15 @@ hold_reply() {
   jq --argjson idx "$idx" '. as $r | reduce ([paths(strings)] | to_entries[]
       | select(.key as $k | $idx | index($k))) as $e ($r; setpath($e.value; "[held: \(getpath($e.value) | length) characters]"))' \
       "$work/reply.json" > "$h" || die "cannot keep the reply at $1" 1
+  # A run split into pieces over several strings is found only in the whole reply (no one string
+  # holds it): then every string with a piece (8 or more base64 letters with upper case or a digit
+  # among them) is held as well, and the reply checked again.
+  if [ -z "$(vetdd_find_secrets judge-reply < "$h")" ] && [ -n "$(vetdd_encoded_runs "$h" "$jdir" "$work/prompt.txt")" ]; then
+    jq '. as $r | reduce paths(strings) as $p ($r; getpath($p) as $v
+        | if ([$v | match("[A-Za-z0-9+]{8,}"; "g") | .string | test("[A-Z0-9]")] | any)
+          then setpath($p; "[held: \($v | length) characters]") else . end)' "$h" > "$h.pieces" \
+      && mv -f "$h.pieces" "$h" || die "cannot keep the reply at $1" 1
+  fi
   if [ -n "$(vetdd_find_secrets judge-reply < "$h")" ] || [ -n "$(vetdd_encoded_runs "$h" "$jdir" "$work/prompt.txt")" ]; then
     jq -n --argjson b "$bytes" \
       '{held: "the reply holds text shaped like a secret outside its strings; it is not kept", bytes: $b}' > "$h" \

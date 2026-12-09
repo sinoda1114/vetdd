@@ -13,7 +13,10 @@
 # not (a quoted "{}" after the verdict); the keys only rank, so the last object is still the answer when
 # none has them all. An object inside a "{" span that does not parse (a verdict with a stray comma) is
 # part of that broken object and no candidate, unless it has all the keys and the broken span is prose
-# (it does not open with a quoted key, as "{so: ...}"); nothing after a "{" that
+# (it does not open with a quoted key, as "{so: ...}"). After the keyed object, a JSON-like list
+# (closed and valid, closed with a trailing comma, or cut off) with an object that parses and names a
+# key or a field (VETDD_JSON_FIELDS) is a correction written as a list: return 1, never the verdict
+# before it. Nothing after a "{" that
 # opens a key ("{" then a quoted key and ":") but never closes is a candidate (it is inside it). Input past 1 MiB yields no
 # object (return 1: the judge falls back): a cut would lose where an array opened, and its elements
 # would read as top-level objects. The work is bounded, so a hostile output (closed but
@@ -49,6 +52,20 @@ vetdd_last_json_object() {
     # never closes where it should ("Scores ["c1 is 2]" runs on into the next line). A first element
     # that is an object closes like one but need not parse ([{"a":1,}, {...}]): its braces decide.
     my $inarr = $n + 1; my $arrend = -1;
+    # $latearr: where the last JSON-like array at the top after the keyed object that closes but does
+    # not parse ends ([{"winner":"c2"},], a trailing comma). An object that parses inside it and names
+    # a key or a field is a corrected verdict written as an element: no answer, never the verdict
+    # before it, as in an array that never closes. An element that does not parse (a broken
+    # diagnostic) leaves the verdict the answer.
+    my $latearr = -1;
+    # $arrnames->(value): whether an array that parses holds, as an element or an element of an inner
+    # array, an object with a key or a field (a corrected verdict written as a list).
+    my $arrnames; $arrnames = sub {
+      for my $e (@{$_[0]}) {
+        return 1 if ref $e eq "HASH" && grep { exists $e->{$_} } @named;
+        return 1 if ref $e eq "ARRAY" && $arrnames->($e);
+      }
+      return 0 };
     # $inobj: where a JSON-like object that never closes starts (past the end: none): "{", a quoted
     # key, and ":". Everything after it is inside it (a verdict nested in a result object cut off
     # before its closing brace), never a reply of its own. Prose ("{progress", "{x}") is not.
@@ -182,15 +199,21 @@ vetdd_last_json_object() {
         # An object with a key or a field inside an array or object that never closes, after the
         # keyed one (a corrected verdict written as an element of a cut-off list): no answer, never
         # the provisional verdict before it.
-        elsif (ref $v eq "HASH" && defined $keyed && ($i > $inarr || $i > $inobj)
+        elsif (ref $v eq "HASH" && defined $keyed && ($i > $inarr || $i > $inobj || $i < $latearr)
           && grep { exists $v->{$_} } @named) { $badlate = 1 }
         # The same for an array that parses there (an inner list of a cut-off list): it is consumed
         # whole, so an object in it that names a key or a field is looked for in its text.
-        elsif (ref $v eq "ARRAY" && defined $keyed && ($i > $inarr || $i > $inobj) && $nameskey->($span)) { $badlate = 1 }
+        elsif (ref $v eq "ARRAY" && defined $keyed && ($i > $inarr || $i > $inobj || $i < $latearr) && $nameskey->($span)) { $badlate = 1 }
+        # A list at the top after the keyed object that parses ([{"winner":"c2"}]) is consumed whole:
+        # an object in it that names a key or a field is a corrected verdict, so no answer.
+        elsif (ref $v eq "ARRAY" && defined $keyed && $top && $arrnames->($v)) { $badlate = 1 }
         $i = $j + 1; next }
       $broken = $j if $c eq "{" && $j > $broken;
       $jbroken = $j if $c eq "{" && $j > $jbroken && $objlike->($i);
-      $arrend = $j if $c eq "[" && $j > $arrend && $jsonlike->($i, 1);
+      if ($c eq "[" && $j > $arrend && $jsonlike->($i, 1)) {
+        $arrend = $j;
+        $latearr = $j if $top && defined $keyed;
+      }
       $badlate = 1 if $c eq "{" && $top && defined $keyed && $nameskey->($span);
       $i++;
     }

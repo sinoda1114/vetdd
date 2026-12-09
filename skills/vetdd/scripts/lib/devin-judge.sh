@@ -847,7 +847,7 @@ d_check_work() {
 # vetdd_devin_judge: run the Devin judge and leave the JSON object of its reply in $work/reply.json
 # (return 0), or set fallback_reason and return 1 when Devin cannot deliver: devin missing, not logged
 # in, a workspace it must not start in, a nonzero exit, past $devin_timeout seconds, a copy that
-# changed (or holds what the manifest cannot check), no output, an agent step of its export on a model
+# changed (or holds what the manifest cannot check), no export, an agent step of its export on a model
 # other than $model (or none), or no JSON object in its output. A reply that quotes devin's own
 # credentials stops judge.sh with exit 8; a local step that fails stops it with exit 1, as for codex.
 # Devin's copy (of the blind-checked copy) is read-only in a tree of its own; its root (home, config,
@@ -1115,9 +1115,11 @@ $(d_cred_values "$d_cred")"
     changed) fallback_reason="devin's copy changed while it ran (the judge wrote to what it grades), so its verdict is not kept"; return 1 ;;
     *) fallback_reason="devin's copy holds an entry the manifest cannot check (not a regular file, a directory, or a link), so its verdict is not kept"; return 1 ;;
   esac
-  grep -q '[^[:space:]]' "$d_root/out.txt" 2>/dev/null || { fallback_reason="devin returned no output"; return 1; }
+  # The verdict is read from the export (below), never from stdout: an empty stdout (a wrapper in
+  # VETDD_DEVIN_BIN that keeps it quiet) is no failure; a missing export is.
+  [ -f "$d_root/export.json" ] || { fallback_reason="devin returned no output (no export)"; return 1; }
   [ "$(wc -c < "$d_root/export.json" 2>/dev/null | tr -d ' ')" -le "$d_export_cap" ] 2>/dev/null \
-    || { fallback_reason="devin's export is too large (over $d_export_cap bytes) or missing, so it is not read"; return 1; }
+    || { fallback_reason="devin's export is too large (over $d_export_cap bytes) or cannot be read, so it is not read"; return 1; }
   d_names="$(jq -r '[.steps[]? | select(.source == "agent") | .model_name | tostring | ascii_downcase] | unique | join(",")' \
     "$d_root/export.json" 2>/dev/null)" \
     || { fallback_reason="devin's export could not be read, so the model it ran is unknown"; return 1; }

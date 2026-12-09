@@ -90,7 +90,7 @@ Devin が候補を読む前に起動できないとき（devin が無い、ロ�
 
 未設定を `openai` と読むのは、2026-12-07 より前の既定（OpenAI だけに送る）と同じ範囲にするためです。承認を確かめられないときは、Cognition へ送らない側に倒します。
 
-- Cognition を承認していないのに、`VETDD_MODEL_JUDGE` などで `swe-` のモデルが選ばれると、何も送らずに止まります（exit 2）。例外は、`VETDD_JUDGE_PROVIDERS` が未設定で、`--model swe-2-1-high` をコマンドに明示したときだけです。利用者自身がその場で Cognition を選んだものとして扱います。
+- Cognition を承認していないのに、`VETDD_MODEL_JUDGE` などで `swe-` のモデルが選ばれると、何も送らずに止まります（exit 2）。例外は、`VETDD_JUDGE_PROVIDERS` が未設定で、`--model swe-2-1-high` をコマンドに明示したときだけです。利用者自身がその場で Cognition だけを選んだものとして扱います（`cognition` と同じです）。そのため、Devin が起動できなくても Codex（OpenAI）へは送らずに止まります（exit 3）。
 - OpenAI を承認していないのに、Codex のモデルか `VETDD_JUDGE_FALLBACK=codex` が指定されると、同じく止まります（exit 2）。このとき `VETDD_JUDGE_FALLBACK` の既定は `none` になり、Codex のモデルの設定（`VETDD_MODEL_JUDGE_FALLBACK`）も読みません。
 - `cognition`・`openai` 以外の語や、空の値は受け付けません（exit 2）。
 - `judge-layout.sh`・`arena-layout.sh` は、表示する `judge.sh` のコマンドの次の行に、いま読める値と 3 つの書き方を表示します。

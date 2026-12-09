@@ -60,5 +60,6 @@ keep=""
 for a in "$@"; do [ "$a" != --no-tempdir-cleanup ] || keep=1; done
 if [ -n "$keep" ]; then printf 'run-bats.sh: keeping %s\n' "$t" >&2
 else trap 'chmod -R u+w "$t" 2>/dev/null; rm -rf "$t"' EXIT; fi
-trap 'exit 130' INT TERM HUP
+# Each signal exits with its own code (128 + its number), as judge.sh does.
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 TMPDIR="$t" "$here/../node_modules/.bin/bats" "$here" "$@"
