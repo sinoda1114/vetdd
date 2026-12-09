@@ -371,7 +371,8 @@ keep_login() {
 }
 # The private directories, removed on exit (codex's after its login is written back).
 # A devin still running (an interrupt, a TERM from the caller) is stopped first, so it never writes
-# into a directory being removed or into the next run's log. INT and TERM exit through the EXIT trap.
+# into a directory being removed or into the next run's log. INT, TERM, and HUP (a closed terminal)
+# exit through the EXIT trap.
 # Every name the cleanup reads is set here, before the traps: a value from the caller's environment
 # (jdir=...) never names a directory the cleanup changes.
 priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; d_work_modes=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
@@ -388,6 +389,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # codex_config_check <python> <config.toml>: print why codex must not run on it and return 1, or
 # return 0. What counts is the setting in effect: the top level with the table of the selected profile

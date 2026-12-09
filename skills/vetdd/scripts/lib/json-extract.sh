@@ -44,9 +44,8 @@ vetdd_last_json_object() {
     my $badlate = 0;
     # $inarr: where a JSON-like array that never closes starts (past the end: none); $arrend: where
     # the last JSON-like array that closes but does not parse ends. An object inside either is one of
-    # its elements, never a reply of its own. JSON-like: "[" then one whole JSON value followed by ",",
-    # "]", the start of another value ("{", "[", or a quote: a missing comma), or the end of the text
-    # (an element, or one cut off right after it). Prose is not: "[reading files", "[3 files]", or a quote that
+    # its elements, never a reply of its own. JSON-like: as $jsonlike below (an element, or one cut
+    # off right after it). Prose is not: "[reading files", "[3 files]", or a quote that
     # never closes where it should ("Scores ["c1 is 2]" runs on into the next line). A first element
     # that is an object closes like one but need not parse ([{"a":1,}, {...}]): its braces decide.
     my $inarr = $n + 1; my $arrend = -1;
@@ -70,22 +69,43 @@ vetdd_last_json_object() {
         elsif ($ch eq "}" || $ch eq "]") { $d--; return $k + 1 if $d == 0 }
       }
       return -1 };
+    # $jsonlike->(position, closed): whether the "[" there opens a JSON-like array. Its first element
+    # must read as JSON: an object or an array by its brackets (it need not parse: [[1,2,], {...}]),
+    # anything else by decoding. A closed one: a comma, the closing bracket, or the start of another
+    # value (a missing comma) follows it. One that never closes (cut off): every element after it, up
+    # to the end or up to one that is an object or an array, reads as JSON after a comma, so prose
+    # that runs on ("[1, 2 and 3 of the rubric", "["a.js" "b.js"") is no array.
+    my $valstart = qr/[\[{"0-9-]|(?:true|false|null)\b/;
     my $jsonlike = sub {
-      my $p = $_[0];
+      my ($p, $closed) = @_;
       return 0 unless substr($s, $p, 64) =~ /^\[\s*(?:[\[{"0-9-]|true\b|false\b|null\b)/;
-      # A first element that is an object or a JSON-like array closes by its brackets and need not
-      # parse ([[1,2,], {...}]): its brackets decide.
+      my $q;
       if (substr($s, $p, 64) =~ /^(\[\s*)(?:\{|\[\s*(?:[\[{"0-9\]-]|true\b|false\b|null\b))/) {
-        my $e = $objend->($p + length $1);
-        return 0 if $e < 0;
-        my $tail = substr($s, $e, 4096);
-        return $tail =~ /^\s*[,\]\[{"]/ || ($e + length($tail) >= $n && $tail =~ /^\s*\z/) }
-      my $win = substr($s, $p + 1, 1 << 18);
-      $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);
-      my ($v, $used) = eval { JSON::PP->new->allow_nonref->decode_prefix($win) };
-      return 0 unless defined $used;
-      my $after = substr($win, $used);
-      $after =~ /^\s*[,\]\[{"]/ || ($p + 1 + length($win) >= $n && $after =~ /^\s*\z/) };
+        $q = $objend->($p + length $1);
+        return 0 if $q < 0;
+      } else {
+        my $win = substr($s, $p + 1, 1 << 18);
+        $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);
+        my ($v, $used) = eval { JSON::PP->new->allow_nonref->decode_prefix($win) };
+        return 0 unless defined $used;
+        $q = $p + 1 + $used;
+      }
+      if ($closed) {
+        my $tail = substr($s, $q, 4096);
+        return $tail =~ /^\s*(?:[,\]]|$valstart)/ || ($q + length($tail) >= $n && $tail =~ /^\s*\z/) }
+      for (1 .. 64) {
+        my $tail = substr($s, $q, 4096);
+        return 1 if $tail =~ /^\s*\z/ && $q + length($tail) >= $n;
+        return 0 unless $tail =~ /^(\s*,\s*)/;
+        $q += length $1;
+        return 1 if $q >= $n || substr($s, $q, 1) =~ /[\[{]/;
+        my $win = substr($s, $q, 1 << 16);
+        $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);
+        my ($v, $used) = eval { JSON::PP->new->allow_nonref->decode_prefix($win) };
+        return 0 unless defined $used;
+        $q += $used;
+      }
+      return 1 };
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }
@@ -115,7 +135,7 @@ vetdd_last_json_object() {
           $badlate = 1 if grep { $rest =~ /"\Q$_\E"\s*:/ } @named;
         }
         # A JSON-like array that never closes was cut off: nothing after it is a candidate.
-        $inarr = $i if $c eq "[" && $inarr > $n && $jsonlike->($i);
+        $inarr = $i if $c eq "[" && $inarr > $n && $jsonlike->($i, 0);
         $inobj = $i if $c eq "{" && $inobj > $n && $objlike->($i);
         $i++; next }
       my $span = substr($s, $i, $j - $i + 1);
@@ -137,10 +157,15 @@ vetdd_last_json_object() {
           if (@keys && $have == @keys) { $keyed = $span; $partial = undef; $badlate = 0 }
           elsif (($have || grep { exists $v->{$_} } @fields) && $i > $broken) { $partial = $span }
         }
+        # An object with a key or a field inside an array or object that never closes, after the
+        # keyed one (a corrected verdict written as an element of a cut-off list): no answer, never
+        # the provisional verdict before it.
+        elsif (ref $v eq "HASH" && defined $keyed && ($i > $inarr || $i > $inobj)
+          && grep { exists $v->{$_} } @named) { $badlate = 1 }
         $i = $j + 1; next }
       $broken = $j if $c eq "{" && $j > $broken;
       $jbroken = $j if $c eq "{" && $j > $jbroken && $objlike->($i);
-      $arrend = $j if $c eq "[" && $j > $arrend && $jsonlike->($i);
+      $arrend = $j if $c eq "[" && $j > $arrend && $jsonlike->($i, 1);
       $badlate = 1 if $c eq "{" && $top && defined $keyed && grep { $span =~ /"\Q$_\E"\s*:/ } @named;
       $i++;
     }

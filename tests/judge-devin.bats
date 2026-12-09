@@ -1694,8 +1694,8 @@ folds_long_s() {
   local real lits; real="$(cd "$D" && pwd -P)/devin"
   lits="(literal \"$D/devin\")"; [ "$real" = "$D/devin" ] || lits="$lits (literal \"$real\")"
   # Writes only in devin's root (its home, config, data, tmp, prompt, and export); reads denied under
-  # HOME (the variable's and the password database's), /Users, /Volumes, /private/tmp, and the user's
-  # temporary folder, each as given and as its real path, then allowed back for the root, devin's
+  # HOME (the variable's and the password database's), /Users, /Volumes, /private/tmp, /private/var/tmp,
+  # and the user's temporary folder and the per-user folder above it, each as given and as its real path, then allowed back for the root, devin's
   # copy, and the prompt file.
   local root ws pf both_root both_ws deny="" x r pwhome utmp
   root="$(sed -n 's/^XDG_DATA_HOME=//p' "$D/seen.env")"; root="${root%/data}"
@@ -1721,7 +1721,8 @@ folds_long_s() {
   local rtop otop
   rtop="$(git -C "${CAND%/*}" rev-parse --show-toplevel 2>/dev/null)" || rtop=""
   otop="$(git -C "$(dirname "$OUT")" rev-parse --show-toplevel 2>/dev/null)" || otop=""
-  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} "$TMPDIR" "$CAND" "${CAND%/*}" ${rtop:+"$rtop"} "$(dirname "$OUT")" ${otop:+"$otop"} "$PROJ")"
+  local uroot=""; utmp="${utmp%/}"; case "$utmp" in /*/T) uroot="${utmp%/T}" ;; esac
+  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp /private/var/tmp ${utmp:+"$utmp"} ${uroot:+"$uroot"} "$TMPDIR" "$CAND" "${CAND%/*}" ${rtop:+"$rtop"} "$(dirname "$OUT")" ${otop:+"$otop"} "$PROJ")"
   # The same folders through the data volume firmlink, then /.vol (macOS).
   if [ -d /System/Volumes/Data ]; then
     deny="$(printf '%s\n' "$deny"; printf '%s\n' "$deny" | grep -v '^/System/Volumes/Data/' | sed 's#^#/System/Volumes/Data#')"
@@ -2708,4 +2709,72 @@ ok	api_server_url = """https://server.\\  \n    codeium.com"""\n
 ok	api_server_url = """https://server.\\\x09\n    codeium.com"""\n
 no	api_server_url = """https://evil.\\  \n    example"""\n
 TABLE
+}
+
+@test "r28: a HUP to judge.sh (a closed terminal) stops devin and removes the private directories" {
+  echo timeout > "$D/mode"
+  local tdir="$BATS_TEST_TMPDIR/hup-tmp"; mkdir -m 700 "$tdir"
+  TMPDIR="$tdir" "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" \
+    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1 > /dev/null 2>&1 3>&- &
+  local jpid=$! i=0
+  while [ ! -s "$D/seen.pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -s "$D/seen.pid" ]
+  kill -HUP "$jpid"
+  wait "$jpid" || true
+  sleep 0.5
+  if kill -0 "$(cat "$D/seen.pid")" 2>/dev/null; then kill -KILL "$(cat "$D/seen.pid")"; echo "devin still runs"; false; fi
+  [ -z "$(ls -A "$tdir")" ] || { ls -la "$tdir"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r28: a login file that is a named pipe is never opened (no hang); its values read as none and its servers are not ok" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local p="$BATS_TEST_TMPDIR/cred.fifo" o="$BATS_TEST_TMPDIR/o" f pid i rc
+  mkfifo "$p"
+  for f in d_cred_values d_cred_servers; do
+    { rc=0; "$f" "$p" > "$o" 2>&1 || rc=$?; echo "$rc" > "$o.rc"; } &
+    pid=$! i=0
+    while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    if kill -0 "$pid" 2>/dev/null; then : > "$p"; wait "$pid" || true; echo "$f waited on the pipe"; false; fi
+    wait "$pid" || true
+    case "$f" in
+      d_cred_values) [ "$(cat "$o.rc")" = 0 ] && [ ! -s "$o" ] || { echo "values: $(cat "$o.rc") $(cat "$o")"; false; } ;;
+      d_cred_servers) [ "$(cat "$o.rc")" = 1 ] && [ "$(cat "$o")" = "the file" ] || { echo "servers: $(cat "$o.rc") $(cat "$o")"; false; } ;;
+    esac
+  done
+}
+
+# bats test_tags=no-devin
+@test "r28: json-extract: an unclosed bracket counts as an array only while its elements read as JSON, and a correction inside one undoes the verdict before it" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+{"eval_id":"e","labels":{},"winner":"c2"}	{"eval_id":"e","labels":{},"winner":"c1"}\nFiles I re-read: ["c1/a.js" "c1/b.js"\nCorrected: {"eval_id":"e","labels":{},"winner":"c2"}\n
+{"eval_id":"e","labels":{},"winner":"c2"}	{"eval_id":"e","labels":{},"winner":"c1"}\nFiles: ["c1/a.js", "c1/b.js"\nCorrected: {"eval_id":"e","labels":{},"winner":"c2"}\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[1, 2,\n{"eval_id":"e","labels":{},"winner":"c2"}\n
+{"eval_id":"e","labels":{}}	I checked items [1, 2 and 3 of the rubric.\n{"eval_id":"e","labels":{}}\n
+1	[{"a":1},\n{"eval_id":"e","labels":{}}\n
+1	["note" 3 {"eval_id":"e","labels":{}}]\n
+1	["note" true {"eval_id":"e","labels":{}}]\n
+1	[1 null {"eval_id":"e","labels":{}}]\n
+{"eval_id":"e","labels":{}}	[3 files] {"eval_id":"e","labels":{}}\n
+TABLE
+}
+
+@test "r28: devin's sandbox denies reads in the user's whole per-user folder (C/ and 0/ beside T/) and in /private/var/tmp" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local u p
+  u="$(getconf DARWIN_USER_TEMP_DIR)"; u="$(cd "$u/.." && pwd -P)"
+  for p in "$u" /private/var/tmp; do
+    grep -qxF "(deny file-read* (subpath \"$p\"))" "$SBX/seen.sb" || { echo "$p not denied"; grep deny "$SBX/seen.sb"; false; }
+  done
 }

@@ -52,7 +52,8 @@ vetdd_abs_exe() {
 # its real path (devin 3000.16.16 under it starts no MCP server and no bash, and answers with its read
 # tools as usual; measured). Writing is denied except in <root> (devin's home, config, data, tmp,
 # prompt, and export) and a few devices. Reading is denied under <home>, the password database's home,
-# /Users, /Volumes, /private/tmp, <user temp dir>, <tmpdir> (the TMPDIR this run made its trees in:
+# /Users, /Volumes, /private/tmp, /private/var/tmp, <user temp dir> and the per-user folder above it (its
+# C and 0 beside it), <tmpdir> (the TMPDIR this run made its trees in:
 # other runs, worktrees, and the codex fallback's input live there), and each <more>, then allowed back for <root>, <copy>, <devin>'s own file (as given and real: a single-file devin under a denied temporary folder still starts), and <prompt>; the last matching rule wins.
 # Each path is named as given and as its real path, and under /System/Volumes/Data (with /.vol)
 # where those exist. What stays readable is the system's folders and
@@ -73,7 +74,10 @@ vetdd_devin_sandbox_profile() {
     # @more (one argument each, so a newline in a name stays in it and is refused below): more folders
     # to deny, the candidates, their run directory, its git root, and the output directory and its git
     # root (variants.json and the judge logs live there).
-    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", $utmp, $tmp, @more);
+    # The user temp dir is the T folder of a per-user root that also holds C (caches) and 0: the
+    # whole root is denied, and the shared /private/var/tmp too.
+    my $uroot = (defined $utmp && canon($utmp) =~ m{^(/.+)/T$}) ? $1 : "";
+    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", "/private/var/tmp", $utmp, $uroot, $tmp, @more);
     # The same folders by their other names: through the data volume firmlink and by inode under
     # /.vol. The sandbox refuses those already (it checks the file, not the name); listing them
     # keeps that true should it ever go by the name.
@@ -234,7 +238,8 @@ d_cred_values() {
     sub dec { my $x = shift; my %m = (b => "\b", t => "\t", n => "\n", f => "\f", r => "\r", "\"" => "\"", "\\" => "\\");
       $x =~ s/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([btnfr"\\])|[ \t]*\r?\n\s*)/defined $1 ? chr(hex $1) : defined $2 ? chr(hex $2) : defined $3 ? $m{$3} : ""/ge; utf8::encode($x); $x }
     for my $f (@ARGV) {
-      open(my $h, "<", $f) or next; local $/; my $s = <$h>; next unless defined $s; my @v; our @u;
+      # Only a regular file is opened: a named pipe with no writer would hold the run here.
+      next unless -f $f; open(my $h, "<", $f) or next; local $/; my $s = <$h>; next unless defined $s; my @v; our @u;
       # A comment (a # outside any string, to the end of its line) holds no value devin reads. A
       # quoted key (a one-line string followed by "=" or by "." of a dotted key) is a name, not a value.
       $s =~ s{("""(?:\\.|[^\\])*?"""|\x27\x27\x27.*?\x27\x27\x27|"(?:\\.|[^"\\\n])*"|\x27[^\x27\n]*\x27)|#[^\n]*}{defined $1 ? $1 : ""}gse;
@@ -575,7 +580,8 @@ d_fs_names() {
 # domain, base, or origin must hold one of those (or nothing). A file that cannot be read is not ok.
 d_cred_servers() {
   perl -e '
-    open(my $f, "<", shift) or do { print "the file"; exit 1 };
+    my $p = shift; -f $p or do { print "the file"; exit 1 };
+    open(my $f, "<", $p) or do { print "the file"; exit 1 };
     local $/; my $t = <$f>; $t = "" unless defined $t;
     # A comment (from a # outside any string to the end of its line) names no server: it goes before
     # anything is searched. Strings are kept whole, multi-line ones and a # inside one included.
