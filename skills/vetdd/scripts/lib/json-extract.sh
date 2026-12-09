@@ -220,9 +220,11 @@ vetdd_last_json_object() {
         # the provisional verdict before it.
         elsif (ref $v eq "HASH" && defined $keyed && ($i > $inarr || $i > $inobj || $i < $latearr)
           && grep { exists $v->{$_} } @named) { $badlate = 1 }
-        # The same for an array that parses there (an inner list of a cut-off list): it is consumed
-        # whole, so an object in it that names a key or a field is looked for in its text.
-        elsif (ref $v eq "ARRAY" && defined $keyed && ($i > $inarr || $i > $inobj || $i < $latearr) && $nameskey->($span)) { $badlate = 1 }
+        # The same for an array that parses there (an inner list of a cut-off or broken list): it is
+        # consumed whole, so its elements are looked at as in a list that parses (an object, or a list
+        # in it, that names a key or a field directly; a key only under another object is not one),
+        # whatever the syntax of the list around it.
+        elsif (ref $v eq "ARRAY" && defined $keyed && ($i > $inarr || $i > $inobj || $i < $latearr) && $arrnames->($v)) { $badlate = 1 }
         # A list at the top after the keyed object that parses ([{"winner":"c2"}]) is consumed whole:
         # an object in it that names a key or a field is a corrected verdict, so no answer.
         elsif (ref $v eq "ARRAY" && defined $keyed && $top && $arrnames->($v)) { $badlate = 1 }

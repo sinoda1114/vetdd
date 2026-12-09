@@ -289,7 +289,7 @@ vetdd_devin_remove() {
   vetdd_devin_login_note
   if [ -n "${dws:-}" ]; then chmod -R u+w "$dws" 2>/dev/null; rm -rf "$dws"; dws=""; fi
   if [ -n "${dpriv:-}" ]; then chmod -R u+w "$dpriv" 2>/dev/null; rm -rf "$dpriv"; dpriv=""; fi
-  d_root=""
+  d_root=""; d_ctl=""
   # Only the judge input this run made read-only ($d_work_ro is set while it is), never a path a
   # caller's environment named.
   if [ -n "${d_work_ro:-}" ] && [ -n "${work:-}" ]; then d_work_restore; fi
@@ -323,7 +323,7 @@ d_work_restore() {
 
 # d_run_limited <seconds> <stdout file> <stderr file> <devin args>...: devin in its copy with the
 # private environment, in a process group of its own. After <seconds> (macOS has no timeout(1)) the
-# watchdog leaves $d_root/timed-out, sends the group TERM, and after a grace of 5 seconds KILL, so a
+# watchdog leaves $d_ctl/timed-out, sends the group TERM, and after a grace of 5 seconds KILL, so a
 # devin that ignores TERM is stopped too. Whatever is left of the group is killed when devin returns.
 # Returns devin's exit code. Both background jobs close fd 3, which bats watches. Errors are appended
 # to <stderr file>.
@@ -333,23 +333,23 @@ d_run_limited() {
   # before a later one is still one the judge may have read (vetdd_login_values lists them).
   d_cred_seen="$d_cred_seen
 $(d_cred_values "$d_root/data/devin/credentials.toml")"
-  rm -f "$d_root/timed-out" "$d_root/too-large"
+  rm -f "$d_ctl/timed-out" "$d_ctl/too-large"
   d_t0=$SECONDS
   # Under sandbox-exec with devin's profile: devin may start no program but itself (hooks, MCP servers,
   # and plugins all run as other programs).
   ( cd "${d_cwd:-$d_ws}" && clear_devin_env && exec "$d_perl" -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127' \
-      "$d_sbx" -f "$d_root/devin.sb" "$d_path" "$@" ) \
+      "$d_sbx" -f "$d_ctl/devin.sb" "$d_path" "$@" ) \
     < /dev/null > "$d_o" 2>> "$d_e" 3>&- &
   d_pid=$!; d_pgid=$d_pid
   # On TERM the watchdog stops every job of its own (its sleep, even one whose pid is not stored yet
   # when TERM arrives) before it exits, so no sleep is left behind. Every half second it also looks at
   # the size of devin's stdout, stderr, and export: past $d_run_cap bytes it leaves
-  # $d_root/too-large and stops devin as for a timeout, so devin cannot fill the disk.
+  # $d_ctl/too-large and stops devin as for a timeout, so devin cannot fill the disk.
   ( trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
     d_end=$((SECONDS + d_limit))
     while kill -0 "$d_pid" 2>/dev/null; do
-      [ "$SECONDS" -lt "$d_end" ] || { : > "$d_root/timed-out"; break; }
-      d_over_cap "$d_o" "$d_e" "$d_root/export.json" && { : > "$d_root/too-large"; break; }
+      [ "$SECONDS" -lt "$d_end" ] || { : > "$d_ctl/timed-out"; break; }
+      d_over_cap "$d_o" "$d_e" "$d_root/export.json" && { : > "$d_ctl/too-large"; break; }
       sleep 0.5 & d_s=$!; wait "$d_s"
     done
     kill -0 "$d_pid" 2>/dev/null || exit 0
@@ -365,10 +365,10 @@ $(d_cred_values "$d_root/data/devin/credentials.toml")"
   # The watchdog may mark a timeout as devin exits (a finished but not yet reaped devin still
   # answers kill -0); it is stopped now. A devin that exited 0 before its deadline did finish in time;
   # one that exited 0 after it (it got TERM, and its handler exits 0) did not.
-  [ "$d_rc" -ne 0 ] || [ $((SECONDS - d_t0)) -ge "$d_limit" ] || rm -f "$d_root/timed-out"
+  [ "$d_rc" -ne 0 ] || [ $((SECONDS - d_t0)) -ge "$d_limit" ] || rm -f "$d_ctl/timed-out"
   # The watchdog looks every half second: output written past the cap between its looks, by a devin
   # that then exited, is caught here.
-  ! d_over_cap "$d_o" "$d_e" "$d_root/export.json" || : > "$d_root/too-large"
+  ! d_over_cap "$d_o" "$d_e" "$d_root/export.json" || : > "$d_ctl/too-large"
   return "$d_rc"
 }
 
@@ -618,7 +618,7 @@ d_run_cap=$d_export_cap
 d_over_cap() {
   local f s
   for f in "$@"; do
-    [ -f "$f" ] || continue
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
     s="$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
     [ -n "$s" ] && [ "$s" -gt "$d_run_cap" ] && return 0
   done
@@ -628,7 +628,7 @@ d_over_cap() {
 # d_too_large <what ran>: after d_run_limited, return 1 with fallback_reason set when its watchdog
 # stopped devin for output past $d_run_cap (after the judge run, judge.sh then stops: exit 3).
 d_too_large() {
-  [ -e "$d_root/too-large" ] || return 0
+  [ -e "$d_ctl/too-large" ] || return 0
   fallback_reason="devin's output grew past $d_run_cap bytes while $1 ran, so devin was stopped and nothing of it is read"
   return 1
 }
@@ -875,9 +875,9 @@ d_recheck() {
 # changed judge input is no fallback case: codex would grade what the failed judge changed. Run after
 # every devin call.
 d_check_work() {
-  vetdd_devin_manifest "$work" > "$d_root/jdir.after" 2>/dev/null || rm -f "$d_root/jdir.after"
-  [ -n "$d_jb_sum" ] && [ "$(vetdd_sha256 "$d_root/jdir.before" 2>/dev/null)" = "$d_jb_sum" ] || rm -f "$d_root/jdir.before"
-  [ "$(d_compare_manifests "$d_root/jdir.before" "$d_root/jdir.after")" = match ] \
+  vetdd_devin_manifest "$work" > "$d_ctl/jdir.after" 2>/dev/null || rm -f "$d_ctl/jdir.after"
+  [ -n "$d_jb_sum" ] && [ "$(vetdd_sha256 "$d_ctl/jdir.before" 2>/dev/null)" = "$d_jb_sum" ] || rm -f "$d_ctl/jdir.before"
+  [ "$(d_compare_manifests "$d_ctl/jdir.before" "$d_ctl/jdir.after")" = match ] \
     || die "the judge input (the codex fallback's copy) changed while devin ran, or could not be checked; the run is stopped" 3
 }
 
@@ -927,7 +927,13 @@ vetdd_devin_judge() {
   d_why="$(d_acl_clear "$dpriv")$(d_acl_clear "$dws")"
   [ -z "$d_why" ] || { fallback_reason="$d_why, so devin's login is not copied there and devin is not used"; return 1; }
   d_root="$dpriv/root"
-  { [ ! -e "$d_root" ] && [ ! -L "$d_root" ] && [ ! -e "$dws/judge" ]; } || die "$d_root already exists" 1
+  # $d_ctl: judge.sh's own files (devin's stdout and stderr, the manifests, the timeout and size
+  # marks, the final answer, the sandbox profile), beside the root, never in it: devin may write its
+  # root, and a link or a pipe it left there under one of those names would have judge.sh, outside
+  # the sandbox, write through it or wait on it. The profile denies devin $dpriv but the root.
+  d_ctl="$dpriv/ctl"
+  { [ ! -e "$d_root" ] && [ ! -L "$d_root" ] && [ ! -e "$d_ctl" ] && [ ! -L "$d_ctl" ] && [ ! -e "$dws/judge" ]; } || die "$d_root already exists" 1
+  mkdir -m 700 "$d_ctl" || die "cannot create $d_ctl" 1
   mkdir -m 700 "$d_root" && mkdir "$d_root/home" "$d_root/cfg" "$d_root/cfg/devin" "$d_root/data" \
     "$d_root/data/devin" "$d_root/tmp" \
     || die "cannot create the directories of $d_root" 1
@@ -988,7 +994,7 @@ $(d_cred_values "$d_cred")"
   # covers them (relative ones are taken from here, as judge.sh takes CODEX_HOME).
   d_odir="$(dirname "$out")"
   d_rc=0
-  vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
+  vetdd_devin_sandbox_profile "$d_path" "$d_ctl/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
     "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR:-/tmp}" \
     "${CODEX_HOME:-$HOME/.codex}" "${XDG_CONFIG_HOME:-}" "${XDG_DATA_HOME:-}" "${d_cred%/*}" \
     "$cand" "${cand%/*}" "$(vetdd_git_isolated -C "${cand%/*}" rev-parse --show-toplevel 2>/dev/null)" \
@@ -1012,24 +1018,24 @@ $(d_cred_values "$d_cred")"
   d_work_modes="$(d_modes_save "$work")" || d_work_modes=""
   d_work_ro=1
   chmod -R a-w "$d_ws" "$work" || die "cannot make devin's workspace read-only" 1
-  vetdd_devin_manifest "$d_ws" > "$d_root/manifest.before" 2>/dev/null || rm -f "$d_root/manifest.before"
-  vetdd_devin_manifest "$work" > "$d_root/jdir.before" 2>/dev/null || rm -f "$d_root/jdir.before"
+  vetdd_devin_manifest "$d_ws" > "$d_ctl/manifest.before" 2>/dev/null || rm -f "$d_ctl/manifest.before"
+  vetdd_devin_manifest "$work" > "$d_ctl/jdir.before" 2>/dev/null || rm -f "$d_ctl/jdir.before"
   # Both files are in $d_root, which devin (the same user) could write: their sha256 stays in memory,
   # and a file that no longer has it counts as one that could not be written (cannot-check).
   # A manifest that could not be taken at all (the walk failed) is no change devin made: fall back
   # before devin runs, instead of a false "changed" stop after it.
-  if [ ! -s "$d_root/manifest.before" ] || [ ! -s "$d_root/jdir.before" ]; then
+  if [ ! -s "$d_ctl/manifest.before" ] || [ ! -s "$d_ctl/jdir.before" ]; then
     fallback_reason="the manifest of the judge input could not be taken, so devin's copy could not be checked after the run; devin is not used"
     return 1
   fi
   # An entry the manifest cannot check (a name with a control character, a special file) is in the
   # candidates' files: a stop, not a fallback, as for a .devin in the copy (a candidate's file names
   # must not choose the judge).
-  if grep -q '^other	' "$d_root/jdir.before" "$d_root/manifest.before" 2>/dev/null; then
+  if grep -q '^other	' "$d_ctl/jdir.before" "$d_ctl/manifest.before" 2>/dev/null; then
     die "the judge input holds an entry the manifest cannot check (a name with a control character, or a special file); a candidate's files must not choose the judge, so the run is stopped (rename or remove it)" 3
   fi
-  d_mb_sum="$(vetdd_sha256 "$d_root/manifest.before" 2>/dev/null)"
-  d_jb_sum="$(vetdd_sha256 "$d_root/jdir.before" 2>/dev/null)"
+  d_mb_sum="$(vetdd_sha256 "$d_ctl/manifest.before" 2>/dev/null)"
+  d_jb_sum="$(vetdd_sha256 "$d_ctl/jdir.before" 2>/dev/null)"
   [ -n "$d_mb_sum" ] && [ -n "$d_jb_sum" ] \
     || { fallback_reason="the manifest of the judge input could not be hashed, so devin is not used"; return 1; }
   # The login is checked in the same private environment the judge runs in. Its output stays out of
@@ -1037,36 +1043,36 @@ $(d_cred_values "$d_cred")"
   # auth status and --version run in devin's private home, not in the copy.
   d_rc=0; d_cwd="$d_root/home"
   d_recheck || return 1
-  d_run_limited 60 "$d_root/auth.out" "$d_root/auth.err" auth status || d_rc=$?
+  d_run_limited 60 "$d_ctl/auth.out" "$d_ctl/auth.err" auth status || d_rc=$?
   d_check_work
-  if [ -e "$d_root/timed-out" ]; then
+  if [ -e "$d_ctl/timed-out" ]; then
     fallback_reason="\`devin auth status\` did not answer within 60s"; return 1
   fi
   d_too_large "devin auth status" || return 1
   # sandbox-exec that cannot start devin says so on stderr and exits 71 (measured on macOS 26 with
   # devin 3000.16.16); the perl that starts it exits 127 when it cannot. Neither is a login answer.
-  if grep -q '^sandbox-exec: ' "$d_root/auth.err" 2>/dev/null \
-    || { [ "$d_rc" -eq 127 ] && ! grep -q '[^[:space:]]' "$d_root/auth.out" 2>/dev/null; }; then
-    d_log_checked "devin auth status (stderr)" "$d_root/auth.err"
+  if grep -q '^sandbox-exec: ' "$d_ctl/auth.err" 2>/dev/null \
+    || { [ "$d_rc" -eq 127 ] && ! grep -q '[^[:space:]]' "$d_ctl/auth.out" 2>/dev/null; }; then
+    d_log_checked "devin auth status (stderr)" "$d_ctl/auth.err"
     fallback_reason="devin could not start under its sandbox (sandbox-exec; \`devin auth status\` exited $d_rc; its stderr is in the judge log when it holds nothing secret), so devin is not used"
     return 1
   fi
   # devin 3000.16.16 answers "Not logged in." with exit 0 (measured): only "Logged in" and exit 0 is
   # a login.
-  if ! grep -q '^Logged in' "$d_root/auth.out" 2>/dev/null; then
-    d_log_checked "devin auth status" "$d_root/auth.out"
-    d_log_checked "devin auth status (stderr)" "$d_root/auth.err"
+  if ! grep -q '^Logged in' "$d_ctl/auth.out" 2>/dev/null; then
+    d_log_checked "devin auth status" "$d_ctl/auth.out"
+    d_log_checked "devin auth status (stderr)" "$d_ctl/auth.err"
     fallback_reason="devin is not logged in (\`devin auth status\` exited $d_rc; its output is in the judge log when it holds nothing secret); run \`devin auth login\`"
     return 1
   fi
   if [ "$d_rc" -ne 0 ]; then
-    d_log_checked "devin auth status (stderr)" "$d_root/auth.err"
+    d_log_checked "devin auth status (stderr)" "$d_ctl/auth.err"
     fallback_reason="\`devin auth status\` said Logged in but exited $d_rc, so its answer (the account it names) is not taken; devin is not used"
     return 1
   fi
   # An organisation's account can require plugins that load when the judge's session starts, which
   # the plugin list below cannot rule out: devin judges only on a personal account.
-  if ! vetdd_devin_personal_account "$d_root/auth.out"; then
+  if ! vetdd_devin_personal_account "$d_ctl/auth.out"; then
     fallback_reason="devin is logged in to an organisation's account, or \`devin auth status\` does not say it is a personal one (Tier: Devin Free, Trial, or Pro, with Enterprise: no); an organisation can require plugins that load when the judge starts, so devin is not used"
     return 1
   fi
@@ -1076,32 +1082,32 @@ $(d_cred_values "$d_cred")"
   d_recheck || return 1
   d_rc=0
   # --process-model in-process: the list of the side the judge runs on (without it, the daemon's).
-  d_run_limited 30 "$d_root/plugins.out" "$d_root/plugins.err" plugins list --process-model in-process || d_rc=$?
+  d_run_limited 30 "$d_ctl/plugins.out" "$d_ctl/plugins.err" plugins list --process-model in-process || d_rc=$?
   d_check_work
-  if [ -e "$d_root/timed-out" ]; then
+  if [ -e "$d_ctl/timed-out" ]; then
     fallback_reason="\`devin plugins list\` did not answer within 30s, so whether a plugin (whose hooks run outside the judge's permissions) is installed is unknown; devin is not used"; return 1
   fi
   d_too_large "devin plugins list" || return 1
-  if [ "$d_rc" -ne 0 ] || [ "$(cat "$d_root/plugins.out" 2>/dev/null)" != "No plugins installed." ]; then
-    d_log_checked "devin plugins list" "$d_root/plugins.out"
-    d_log_checked "devin plugins list (stderr)" "$d_root/plugins.err"
+  if [ "$d_rc" -ne 0 ] || [ "$(cat "$d_ctl/plugins.out" 2>/dev/null)" != "No plugins installed." ]; then
+    d_log_checked "devin plugins list" "$d_ctl/plugins.out"
+    d_log_checked "devin plugins list (stderr)" "$d_ctl/plugins.err"
     fallback_reason="devin lists a plugin, or \`devin plugins list\` (exit $d_rc) did not answer \"No plugins installed.\"; a plugin's hooks run outside the judge's permissions, so devin is not used (its output is in the judge log when it holds nothing secret)"
     return 1
   fi
   # The version that ran, for the record (Devin updates itself; the deny list was measured on 3000.16).
   d_recheck || return 1
-  d_run_limited 20 "$d_root/version.out" "$d_root/version.err" --version || true
+  d_run_limited 20 "$d_ctl/version.out" "$d_ctl/version.err" --version || true
   d_cwd=""
   d_check_work
   d_too_large "devin --version" || return 1
   # Recorded only when it reads as a version ("devin 3000.16.16 (37875ab7ce1e)"): the line is devin's
   # output, and it reaches <out>.meta.json.
-  devin_version="$(head -n 1 "$d_root/version.out" 2>/dev/null)"
+  devin_version="$(head -n 1 "$d_ctl/version.out" 2>/dev/null)"
   printf '%s' "$devin_version" | grep -Eqx 'devin [0-9][0-9.]*( \([0-9A-Za-z._-]+\))?' || devin_version=""
   # What auth status, plugins list, and --version printed (the account's tier, team, and org) is in
   # devin's root, which its sandbox lets the judge read: it goes before the judge runs.
-  rm -f "$d_root/auth.out" "$d_root/auth.err" "$d_root/plugins.out" "$d_root/plugins.err" \
-    "$d_root/version.out" "$d_root/version.err" \
+  rm -f "$d_ctl/auth.out" "$d_ctl/auth.err" "$d_ctl/plugins.out" "$d_ctl/plugins.err" \
+    "$d_ctl/version.out" "$d_ctl/version.err" \
     || { fallback_reason="the outputs of devin's checks could not be removed from its root before the judge run, so devin is not used"; return 1; }
   # The directories above the copy again, right before the judge run: a shared TMPDIR could have
   # gained a .devin since the first check.
@@ -1112,49 +1118,50 @@ $(d_cred_values "$d_cred")"
   # handing the same input to codex (whose sandbox reads the whole disk).
   d_judged=1
   d_rc=0
-  d_run_limited "$devin_timeout" "$d_root/out.txt" "$d_root/err.txt" --model "$model" --sandbox \
+  d_run_limited "$devin_timeout" "$d_ctl/out.txt" "$d_ctl/err.txt" --model "$model" --sandbox \
     --permission-mode normal --respect-workspace-trust false --process-model in-process \
     --export "$d_root/export.json" --prompt-file "$d_root/prompt.txt" -p || d_rc=$?
   printf 'devin exit: %s\n' "$d_rc" >> "$log"
-  vetdd_devin_manifest "$d_ws" > "$d_root/manifest.after" 2>/dev/null || rm -f "$d_root/manifest.after"
+  vetdd_devin_manifest "$d_ws" > "$d_ctl/manifest.after" 2>/dev/null || rm -f "$d_ctl/manifest.after"
   d_check_work
   d_work_restore
   # The directories above the copy once more: a setting that appeared while devin judged (a shared
   # TMPDIR) may have been read, and its hooks may have run. Stop rather than fall back.
   d_why="$(d_refuse_workspace)"
   [ -z "$d_why" ] || die "after devin ran, $d_why; it appeared while devin judged, so its verdict is not kept and the run is stopped" 3
-  if [ -z "$d_mb_sum" ] || [ "$(vetdd_sha256 "$d_root/manifest.before" 2>/dev/null)" != "$d_mb_sum" ]; then
-    rm -f "$d_root/manifest.before"
+  if [ -z "$d_mb_sum" ] || [ "$(vetdd_sha256 "$d_ctl/manifest.before" 2>/dev/null)" != "$d_mb_sum" ]; then
+    rm -f "$d_ctl/manifest.before"
     d_mb_forged=1
   else
     d_mb_forged=""
   fi
   # devin's own output goes to the log only when it holds nothing secret-shaped; its export (the files
   # it read, as tool output) stays in the private root and goes with it.
-  d_log_checked "devin stderr" "$d_root/err.txt"
-  d_log_checked "devin stdout" "$d_root/out.txt"
-  if [ -e "$d_root/timed-out" ]; then
+  d_log_checked "devin stderr" "$d_ctl/err.txt"
+  d_log_checked "devin stdout" "$d_ctl/out.txt"
+  if [ -e "$d_ctl/timed-out" ]; then
     fallback_reason="devin timed out after ${devin_timeout}s (VETDD_DEVIN_TIMEOUT)"; return 1
   fi
   d_too_large "the devin judge" || return 1
   # A model devin does not know: it says so as the first line of stderr, exits 1, and exports nothing
   # (devin 3000.16.16, measured: it checks --model before it reads the prompt). That is the caller's
   # --model, not a candidate's doing: a usage error, and nothing goes to codex.
-  if [ "$d_rc" -eq 1 ] && [ ! -e "$d_root/export.json" ] && ! grep -q '[^[:space:]]' "$d_root/out.txt" 2>/dev/null \
-    && [ "$(head -n 1 "$d_root/err.txt" 2>/dev/null)" = "Error: Unknown model: '$model'" ]; then
+  if [ "$d_rc" -eq 1 ] && [ ! -e "$d_root/export.json" ] && ! grep -q '[^[:space:]]' "$d_ctl/out.txt" 2>/dev/null \
+    && [ "$(head -n 1 "$d_ctl/err.txt" 2>/dev/null)" = "Error: Unknown model: '$model'" ]; then
     die "devin does not know the judge model $model (it answered Unknown model and read nothing); pass a model devin lists (swe-2-1-high) in --model or VETDD_MODEL_JUDGE" 2
   fi
   [ "$d_rc" -eq 0 ] || { fallback_reason="devin exited $d_rc"; return 1; }
   [ -z "$d_mb_forged" ] \
     || { fallback_reason="the manifest of devin's copy taken before the run changed while devin ran, so its copy cannot be checked and its verdict is not kept"; return 1; }
-  case "$(d_compare_manifests "$d_root/manifest.before" "$d_root/manifest.after")" in
+  case "$(d_compare_manifests "$d_ctl/manifest.before" "$d_ctl/manifest.after")" in
     match) ;;
     changed) fallback_reason="devin's copy changed while it ran (the judge wrote to what it grades), so its verdict is not kept"; return 1 ;;
     *) fallback_reason="devin's copy holds an entry the manifest cannot check (not a regular file, a directory, or a link), so its verdict is not kept"; return 1 ;;
   esac
   # The verdict is read from the export (below), never from stdout: an empty stdout (a wrapper in
   # VETDD_DEVIN_BIN that keeps it quiet) is no failure; a missing export is.
-  [ -f "$d_root/export.json" ] || { fallback_reason="devin returned no output (no export)"; return 1; }
+  # Written by devin in its root: a link there is not followed (only a regular file is read).
+  [ -f "$d_root/export.json" ] && [ ! -L "$d_root/export.json" ] || { fallback_reason="devin returned no output (no export)"; return 1; }
   [ "$(wc -c < "$d_root/export.json" 2>/dev/null | tr -d ' ')" -le "$d_export_cap" ] 2>/dev/null \
     || { fallback_reason="devin's export is too large (over $d_export_cap bytes) or cannot be read, so it is not read"; return 1; }
   # One JSON object, the whole file: the model is checked and the answer read from that same object
@@ -1172,20 +1179,20 @@ $(d_cred_values "$d_cred")"
   # not from stdout, where a tool's output (a candidate file devin read, holding a planted verdict)
   # may show too.
   ( umask 077 && jq -j '[.steps[]? | select(.source == "agent")] | last | .message
-      | if type == "string" then . else "" end' "$d_root/export.json" > "$d_root/answer.txt" ) 2>/dev/null \
+      | if type == "string" then . else "" end' "$d_root/export.json" > "$d_ctl/answer.txt" ) 2>/dev/null \
     || { fallback_reason="devin's export could not be read for its final answer"; return 1; }
-  [ "$(wc -c < "$d_root/answer.txt" | tr -d ' ')" -le "$d_out_cap" ] \
+  [ "$(wc -c < "$d_ctl/answer.txt" | tr -d ' ')" -le "$d_out_cap" ] \
     || { fallback_reason="devin's final answer is too large (over $d_out_cap bytes), so no verdict is read from it"; return 1; }
   # devin's whole final answer is checked for login values first, the verdict or not: an answer that
   # quotes them stops the run even when it holds no verdict to keep.
-  d_rc=0; d_has_cred "$d_root/answer.txt" || d_rc=$?
+  d_rc=0; d_has_cred "$d_ctl/answer.txt" || d_rc=$?
   if [ "$d_rc" -eq 0 ]; then
     die "the judge's final answer quotes a value of a login (devin's credentials or codex's auth.json); nothing of it was written to $out or kept" 8
   elif [ "$d_rc" -ne 1 ]; then
     die "the judge's final answer could not be checked against the login values (devin's credentials and codex's auth.json); nothing of it was written to $out or kept" 8
   fi
   VETDD_JSON_KEYS="eval_id run_id rubric_version labels" VETDD_JSON_FIELDS="criteria verdicts winner confidence conditions_check disagreements" \
-    vetdd_last_json_object "$d_root/answer.txt" > "$work/reply.json" \
+    vetdd_last_json_object "$d_ctl/answer.txt" > "$work/reply.json" \
     || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's final answer (the last agent step of its export)"; return 1; }
   # A match exits 8 rather than falling back, whatever the value (a non-secret one such as an e-mail
   # address included): a reply that quotes the login file shows the judge read it, as a candidate

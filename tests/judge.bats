@@ -1383,3 +1383,17 @@ SH
     [ "$mode" = 600 ] || { echo "[$row] mode $mode"; false; }
   done
 }
+
+@test "r39: a held reply is never to be put back at --out, whose verdict and meta may be an earlier run's: the message names another path" {
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -e "$OUT.meta.json" ]
+  write_reply_with_token
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  # The earlier verdict and its meta stay together.
+  [ -e "$OUT" ] && [ -e "$OUT.meta.json" ]
+  [[ "$output" != *"copy of the reply at $OUT,"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"check-verdict.sh $OUT "* ]] || { echo "$output"; false; }
+  [[ "$output" == *"${OUT%.json}.held.json"* ]] || { echo "$output"; false; }
+}

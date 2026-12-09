@@ -411,7 +411,7 @@ keep_login() {
 # exit through the EXIT trap.
 # Every name the cleanup reads is set here, before the traps: a value from the caller's environment
 # (jdir=...) never names a directory the cleanup changes.
-priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; d_work_modes=""; dpriv=""; dws=""; d_root=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
+priv=""; work=""; jdir=""; attempt_dir=""; d_work_ro=""; d_work_modes=""; dpriv=""; dws=""; d_root=""; d_ctl=""; d_pid=""; d_pgid=""; d_wpid=""; devin_version=""
 # The names the login checks read (vetdd_login_values) too: a caller's exported user_home or d_cred
 # never decides which logins a reply is checked against.
 user_home=""; jhome=""; d_judged=""; d_hint=""; d_cred=""; d_cred_init=""; d_cred_seen=""; d_cred_sum=""; c_cred_init=""; d_cwd=""
@@ -938,9 +938,9 @@ if [ -n "$reply_hits" ]; then
   printf '%s\n' "$reply_hits" | vetdd_printable >&2
   # Keep the reply beside the log (gitignored, outside the run directory) so a human can read it,
   # with each string that holds what was found replaced by its length.
-  held="${final_log%.log}.reply.json"
+  held="${final_log%.log}.reply.json"; restore="${out%.json}.held.json"
   hold_reply "$held"
-  die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held a hit replaced whole by its length, the judge's own words in it too) locally: if the hit only quotes test data you allowed and each held string was nothing but that data, put it back in a copy of the reply at $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version; if a held string also carried the judge's words (a citation, a reason), they cannot be put back by hand: grade the run again; otherwise treat the run as blocked" 8
+  die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held a hit replaced whole by its length, the judge's own words in it too) locally: if the hit only quotes test data you allowed and each held string was nothing but that data, put it back in a copy of the reply at $restore (never at $out: a verdict and meta file there are an earlier run's, and stay together), check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $restore --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version; if a held string also carried the judge's words (a citation, a reason), they cannot be put back by hand: grade the run again; otherwise treat the run as blocked" 8
 fi
 
 # A long run of base64 letters (upper case, lower case, and digits together) is how a secret the
@@ -953,9 +953,9 @@ fi
 enc_hits="$(vetdd_encoded_runs "$work/reply.json" "$jdir" "$work/prompt.txt")" || die "the encoded-text check on the judge's reply failed; nothing was written to $out" 1
 if [ -n "$enc_hits" ]; then
   printf '%s\n' "$enc_hits" >&2
-  held="${final_log%.log}.reply.json"
+  held="${final_log%.log}.reply.json"; restore="${out%.json}.held.json"
   hold_reply "$held"
-  die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out, and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held the run replaced by its length) locally; if the run is harmless, put it back in a copy of the reply at $out, check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $out --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version" 8
+  die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out, and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held the run replaced by its length) locally; if the run is harmless, put it back in a copy of the reply at $restore (never at $out: a verdict and meta file there are an earlier run's, and stay together), check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $restore --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version" 8
 fi
 
 cp "$work/reply.json" "$out" || die "cannot write $out" 1

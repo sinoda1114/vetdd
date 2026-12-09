@@ -84,6 +84,9 @@ if [ "$1" = auth ] && [ "${2:-}" = status ]; then
   [ ! -f "$d/auth_write_glob" ] || for j in $(cat "$d/auth_write_glob"); do chmod u+w "$j" "$j/rubric.md" 2>/dev/null; echo '## 9. planted' >> "$j/rubric.md"; done
   # A token refresh while devin answers auth status: the file auth_refresh replaces devin's copy.
   [ ! -f "$d/auth_refresh" ] || cp "$d/auth_refresh" "$XDG_DATA_HOME/devin/credentials.toml"
+  # A judge that leaves links in the root it may write, named as judge.sh's own files, to the file
+  # plant_target: judge.sh must never write through them.
+  [ ! -f "$d/plant" ] || for n in $(cat "$d/plant"); do ln -sf "$(cat "$d/plant_target")" "$XDG_DATA_HOME/../$n"; done
   if [ "$(cat "$d/auth" 2>/dev/null)" = out ]; then echo "Not logged in. Run devin auth login"; exit 1; fi
   if [ "$(cat "$d/auth" 2>/dev/null)" = leak ]; then printf 'Not logged in; stale key %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789; exit 1; fi
   echo "Logged in (via Devin)."
@@ -1463,9 +1466,9 @@ b"
 @test "r9: devin is started without a shell even when it gets no arguments" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
   clear_caller_env() { :; }
-  d_ws="$BATS_TEST_TMPDIR"; d_root="$BATS_TEST_TMPDIR/root"; mkdir -p "$d_root"; d_cwd=""
+  d_ws="$BATS_TEST_TMPDIR"; d_root="$BATS_TEST_TMPDIR/root"; d_ctl="$d_root"; mkdir -p "$d_root"; d_cwd=""
   d_perl="$(command -v perl)"; d_path="/bin/echo; touch $BATS_TEST_TMPDIR/pwned"
-  d_sbx="$SBX/sandbox-exec"; : > "$d_root/devin.sb"
+  d_sbx="$SBX/sandbox-exec"; : > "$d_ctl/devin.sb"
   d_run_limited 5 "$BATS_TEST_TMPDIR/o" "$BATS_TEST_TMPDIR/e" || true
   [ ! -e "$BATS_TEST_TMPDIR/pwned" ]
 }
@@ -3531,5 +3534,38 @@ TABLE
     TMPDIR="$t" XDG_RUNTIME_DIR="$good" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
     [ "$status" -eq 0 ] || { echo "[$name] $output"; false; }
     [ "$output" = "$(cd "$good" && pwd -P)" ] || { echo "[$name] $output"; false; }
+  done
+}
+
+# bats test_tags=no-devin
+@test "r39: json-extract: a diagnostic list after the verdict whose objects hold a key only under another object keeps the verdict, whether the outer list parses or has a stray comma" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"stats":{"confidence":0.9}}]]\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"stats":{"confidence":0.9}}],]\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"stats":{"confidence":0.9}}], 3,]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"winner":"c2"}],]\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[[{"confidence":"low"}]],]\n
+TABLE
+}
+
+@test "r39: links devin leaves in its root, named as judge.sh's own files, are never written through" {
+  local t="$BATS_TEST_TMPDIR/victim" n
+  for n in out.txt err.txt answer.txt manifest.after jdir.after timed-out too-large version.out version.err plugins.out plugins.err; do
+    printf 'original\n' > "$t"
+    printf '%s\n' "$t" > "$D/plant_target"
+    printf '%s\n' "$n" > "$D/plant"
+    rm -rf "$OUT" "$OUT.meta.json" "$PROJ/.vetdd"
+    run judge
+    [ "$(cat "$t")" = original ] || { echo "[$n] written through: $(head -c 200 "$t")"; echo "$output"; false; }
   done
 }
