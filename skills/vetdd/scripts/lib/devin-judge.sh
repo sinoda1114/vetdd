@@ -237,7 +237,8 @@ vetdd_devin_stop() {
 }
 
 # d_cred_values <credentials file>...: the values of devin's credentials files, one per line, of 12
-# bytes or more, but not a URL (a server address is not a secret). Every TOML string anywhere in the
+# bytes or more, but not a URL or a server address in Cognition's domains without a scheme (a server
+# address is not a secret). Every TOML string anywhere in the
 # file is taken (multi-line, basic "...", and literal '...', so a value in an inline table or an
 # array too) but a quoted key and a comment, and every bare value after an "=" up to a space, comma,
 # or bracket. Taking too
@@ -263,6 +264,9 @@ d_cred_values() {
       $s =~ s{\x27([^\x27\n]*)\x27(?=([ \t]*[=.])?)}{push @v, $1 unless defined $2; " "}ge;
       push @v, $1 while $s =~ /=[ \t]*([^\s,\[\]{}#"\x27]+)/g;
       for (@v) { s/^\s+|\s+$//g; next if /\n/;
+        # A server address without a scheme in the domains of Cognition (host, port, path) is no secret:
+        # d_cred_servers allows only those, so the login names its server so when devin is used.
+        next if !$ENV{D_URLS} && m{^(?:[a-z0-9-]+\.)*(?:codeium\.com|devin\.ai|windsurf\.com|cognition\.ai)\.?(?::[0-9]+)?(?:/\S*)?$}i;
         if ($ENV{D_URLS}) { push @u, $_ if m{^https?://}i } elsif (length($_) >= 12 && !m{^https?://}i) { print "$_\n" } }
     }
     print "$_\n" for sort @u;' "$@" 2>/dev/null
@@ -537,10 +541,15 @@ d_has_cred() {
 # or more of those letters, read in order and joined (2 to 8 of them, whatever text sits between),
 # that make such a run; it is left out when each piece with upper case in it, other than a word
 # (Word, WORD), is found as written in <path>.... Pieces under 8 characters, pieces out of order, and
-# other encodings are not found (see README). The run itself is never printed.
+# other encodings are not found (see README). The run itself is never printed. Only the first run the
+# input does not explain is printed; past $d_enc_greps runs and pieces looked for in the input, the
+# file counts as holding one (too many to check), so a reply cannot make this check run for long.
+# The most runs and pieces vetdd_encoded_runs looks for in the input (a grep each).
+d_enc_greps=256
 vetdd_encoded_runs() (
   set -o pipefail
   f="$1"; shift
+  d_enc_in=("$@")
   perl -0777 -ne '
     sub shaped { my $x = shift; my $u = () = $x =~ /[A-Z]/g;
       $x =~ /[a-z]/ && $x =~ /[0-9]/ && $u >= 0.25 * length($x) }
@@ -558,22 +567,36 @@ vetdd_encoded_runs() (
         last;
       }
     }' "$f" \
-    | while IFS= read -r r; do
-        if [ "${r%%$'\t'*}" = J ]; then
-          # Joined pieces: a secret unless each piece is in the input (one grep each, on stdin).
-          IFS=$'\t' read -r -a parts <<< "$r"
-          k=2; seen=1
-          while [ "$k" -lt "${#parts[@]}" ]; do
-            { [ $# -gt 0 ] && printf '%s\n' "${parts[$k]}" | grep -rqF -f /dev/stdin -- "$@" 2>/dev/null; } || { seen=0; break; }
-            k=$((k + 1))
+    | {
+        # The work is bounded: each run or piece is looked for in the input once (a grep each, on
+        # stdin), at most $d_enc_greps of them; past that the reply is a hit (too many to check), as
+        # it is at the first run the input does not explain. Only the first hit is printed (callers
+        # read whether there is one); what perl prints after it is read and dropped.
+        checked=$'\n'; greps=0; hit=""
+        while IFS= read -r r; do
+          if [ "${r%%$'\t'*}" = J ]; then
+            IFS=$'\t' read -r -a parts <<< "$r"
+            set -- "${parts[@]:2}"
+            what="encoded-run: ${parts[1]} characters, in pieces"
+          else
+            set -- "$r"
+            what="encoded-run: ${#r} characters"
+          fi
+          for p; do
+            case "$checked" in *$'\n'"$p"$'\n'*) continue ;; esac
+            if [ "${#d_enc_in[@]}" -eq 0 ]; then hit="$what"; break; fi
+            greps=$((greps + 1))
+            if [ "$greps" -gt "$d_enc_greps" ]; then hit="encoded-run: more runs than can be checked against the input ($d_enc_greps)"; break; fi
+            if printf '%s\n' "$p" | grep -rqF -f /dev/stdin -- "${d_enc_in[@]}" 2>/dev/null; then
+              checked="$checked$p"$'\n'
+            else
+              hit="$what"; break
+            fi
           done
-          [ "$seen" -eq 1 ] || printf 'encoded-run: %s characters, in pieces\n' "${parts[1]}"
-          continue
-        fi
-        # The run goes to grep on stdin (-f /dev/stdin), never as an argument other users could read.
-        [ $# -gt 0 ] && printf '%s\n' "$r" | grep -rqF -f /dev/stdin -- "$@" 2>/dev/null && continue
-        printf 'encoded-run: %s characters\n' "${#r}"
-      done
+          [ -z "$hit" ] || break
+        done
+        [ -z "$hit" ] || { printf '%s\n' "$hit"; cat > /dev/null; }
+      }
 )
 
 # The most bytes of devin's output that are read: the same cap as lib/json-extract.sh. The export

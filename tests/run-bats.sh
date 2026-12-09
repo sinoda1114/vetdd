@@ -60,8 +60,9 @@ keep=""
 for a in "$@"; do [ "$a" != --no-tempdir-cleanup ] || keep=1; done
 if [ -n "$keep" ]; then printf 'run-bats.sh: keeping %s\n' "$t" >&2
 else trap 'chmod -R u+w "$t" 2>/dev/null; rm -rf "$t"' EXIT; fi
-# bats runs in the background and is waited for, so a signal to this script is handled at once
-# (bash runs a trap only after a foreground child ends): it is passed on to bats, bats is waited for,
+# bats runs in the background, in a process group of its own, and is waited for, so a signal to this
+# script is handled at once (bash runs a trap only after a foreground child ends): it is passed on to
+# that whole group (bats runs its suite and the tests as processes of their own), bats is waited for,
 # and the script exits with the signal's own code (128 + its number), as judge.sh does; the EXIT trap
 # then removes the directory. A background command of a script starts with INT and QUIT ignored, and
 # what it runs inherits that (the tests that send Ctrl-C to a script would see nothing): perl puts
@@ -69,12 +70,12 @@ else trap 'chmod -R u+w "$t" 2>/dev/null; rm -rf "$t"' EXIT; fi
 child=""
 stop() {
   trap '' INT TERM HUP
-  [ -z "$child" ] || { kill -s "$1" "$child" 2>/dev/null; wait "$child" 2>/dev/null; }
+  [ -z "$child" ] || { kill -s "$1" -- "-$child" 2>/dev/null || kill -s "$1" "$child" 2>/dev/null; wait "$child" 2>/dev/null; }
   exit "$2"
 }
 trap 'stop INT 130' INT; trap 'stop TERM 143' TERM; trap 'stop HUP 129' HUP
 # Standard input is passed on as it is (a background command would read /dev/null).
-TMPDIR="$t" perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127' \
+TMPDIR="$t" perl -e 'setpgrp(0, 0); $SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127' \
   "$here/../node_modules/.bin/bats" "$here" "$@" <&0 &
 child=$!
 rc=0; wait "$child" || rc=$?

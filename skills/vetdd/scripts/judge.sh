@@ -202,11 +202,6 @@ if [ -n "$model" ]; then
 else
   model="$("$here/models.sh" judge)" || die "models.sh judge failed"
 fi
-if [ -n "$effort" ]; then
-  effort="$(VETDD_MODEL_JUDGE_EFFORT="$effort" "$here/models.sh" judge-effort)" || die "invalid --effort"
-else
-  effort="$("$here/models.sh" judge-effort)" || die "models.sh judge-effort failed"
-fi
 # The engine follows the model's name (models.sh documents the rule): swe- runs on Devin, with the
 # fallback model on codex; any other name runs on codex alone.
 # VETDD_JUDGE_FALLBACK: codex (the default when openai is authorized) sends the judge input to codex's provider when Devin cannot
@@ -247,6 +242,19 @@ if vetdd_is_devin_model "$model"; then
   fi
   devin_timeout="${VETDD_DEVIN_TIMEOUT:-1200}"
   case "$devin_timeout" in ""|*[!0-9]*|0*) die "VETDD_DEVIN_TIMEOUT must be a positive whole number of seconds (got '$(printf '%s' "$devin_timeout" | vetdd_printable)')" ;; esac
+fi
+# The effort is codex's (a Devin model names its own): read, and checked, only when codex may judge
+# (a codex model, or codex as the fallback), so a stale VETDD_MODEL_JUDGE_EFFORT cannot stop a run
+# only Devin may judge. --effort on such a run would be dropped without a word, so it is refused.
+if ! vetdd_is_devin_model "$model" || [ "$judge_fallback" = codex ]; then
+  if [ -n "$effort" ]; then
+    effort="$(VETDD_MODEL_JUDGE_EFFORT="$effort" "$here/models.sh" judge-effort)" || die "invalid --effort"
+  else
+    effort="$("$here/models.sh" judge-effort)" || die "models.sh judge-effort failed"
+  fi
+else
+  [ -z "$effort" ] || die "--effort sets the codex judge's effort, but codex never judges this run (the judge model $model runs on Devin, which names its effort in the model name, and codex is not its fallback); drop --effort"
+  effort=""
 fi
 
 cand="$(cd "$cand" && pwd)"

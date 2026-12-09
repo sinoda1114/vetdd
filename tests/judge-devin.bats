@@ -3333,3 +3333,115 @@ TABLE
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(cat "$BATS_TEST_TMPDIR/sig")" = DEFAULT,DEFAULT ] || { cat "$BATS_TEST_TMPDIR/sig"; false; }
 }
+
+# --- Review round 36 (2026-12-10) ---
+
+# bounded <seconds> <command>...: run the command in a process group of its own; past <seconds> the
+# group is killed and the status is 124.
+bounded() {
+  perl -e 'my $t = shift; my $pid = fork // exit 125;
+    if (!$pid) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    local $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 124 }; alarm $t;
+    waitpid($pid, 0); exit($? >> 8)' "$@"
+}
+
+# bats test_tags=no-devin
+@test "r36: the login values leave out a server address without a scheme in Cognition's domains (the server check allows it, so it is no secret)" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local f="$BATS_TEST_TMPDIR/c.toml" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    run d_cred_values "$f"
+    if [ "$want" = out ]; then
+      [ -z "$output" ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$(printf '%s\n' "$output" | sort -u)" = "$want" ] || { echo "[$input] gave $output"; false; }
+    fi
+  done <<'TABLE'
+out	api_server_url = "server.codeium.com"\n
+out	api_server_url = "Inference.Devin.AI:443/v1/api"\n
+out	host = "server.windsurf.com."\n
+out	host = server.cognition.ai\n
+real-secret-0123456789	api_server_url = "server.codeium.com"\nwindsurf_api_key = "real-secret-0123456789"\n
+eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcDEF123	k = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcDEF123"\n
+server.codeium.com.evil-0123	k = "server.codeium.com.evil-0123"\n
+TABLE
+}
+
+@test "r36: a reply that quotes the login's server address (no scheme) is kept" {
+  printf 'windsurf_api_key = "devin-test-key-0123456789"\napi_server_url = "server.codeium.com"\n' > "$HOME/.local/share/devin/credentials.toml"
+  jq '.disagreements = ["devin logged in to server.codeium.com"]' "$D/reply.json" > "$D/reply.t" && mv "$D/reply.t" "$D/reply.json"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+}
+
+@test "r36: the codex effort is read only when codex may judge: under VETDD_JUDGE_PROVIDERS=cognition an inherited one is not, and --effort is refused" {
+  export VETDD_JUDGE_PROVIDERS=cognition
+  VETDD_MODEL_JUDGE_EFFORT=bogus run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.effort' "$OUT.meta.json")" = null ]
+  rm -f "$OUT" "$OUT.meta.json"
+  run judge --effort high
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"--effort"* ]] || { echo "$output"; false; }
+  # With codex as the fallback, the effort is still checked.
+  rm -f "$OUT" "$OUT.meta.json"
+  VETDD_JUDGE_PROVIDERS=cognition,openai VETDD_MODEL_JUDGE_EFFORT=bogus run judge
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r36: tests/run-bats.sh passes a signal to everything bats started (its process group), not only to bats" {
+  local c="$BATS_TEST_TMPDIR/co" base="$BATS_TEST_TMPDIR/base" sig want pid rc
+  mkdir -p "$c/tests" "$c/node_modules/.bin" "$base" && chmod 700 "$base"
+  cp "$BATS_TEST_DIRNAME/run-bats.sh" "$c/tests/" && cp -R "$BATS_TEST_DIRNAME/helpers" "$c/tests/"
+  ln -s "$BATS_TEST_DIRNAME/../skills" "$c/skills"
+  # The fake bats starts a child (as bats starts bats-exec-suite) and waits for it; only the child
+  # records the signal.
+  printf '#!/bin/sh\nsh -c '"'"'trap "echo got > \\"%s/got\\"; exit 1" TERM HUP; : > "%s/started"; sleep 30 & wait'"'"' &\nwait\n' \
+    "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$c/node_modules/.bin/bats"
+  chmod +x "$c/node_modules/.bin/bats"
+  for sig in TERM:143 HUP:129; do
+    want="${sig#*:}"; sig="${sig%%:*}"
+    rm -f "$BATS_TEST_TMPDIR/started" "$BATS_TEST_TMPDIR/got"
+    TMPDIR="$base" bash "$c/tests/run-bats.sh" 3>&- & pid=$!
+    local n=0
+    while [ ! -e "$BATS_TEST_TMPDIR/started" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    kill -s "$sig" "$pid"
+    rc=0; wait "$pid" || rc=$?
+    [ "$rc" -eq "$want" ] || { echo "$sig gave $rc"; false; }
+    [ -e "$BATS_TEST_TMPDIR/got" ] || { echo "$sig: the child of bats did not get it"; false; }
+  done
+}
+
+# bats test_tags=no-devin
+@test "r36: json-extract stays fast on quotes that never close after the verdict (each unclosed brace)" {
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  perl -e 'print qq({"eval_id":"e","labels":{}}\n), "{" x 300, q("), q(\") x 200000, "\n"' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run bounded 20 bash -c '. "$1/lib/json-extract.sh"; vetdd_last_json_object "$2"' _ "$SCRIPTS" "$f"
+  [ "$status" -ne 124 ] || { echo "took over 20 s"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r36: the login check stays fast on quotes that never close" {
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  perl -e 'print q("), q(\") x 200000, "\n"' > "$f"
+  run bounded 20 bash -c '. "$1/lib/common.sh"; . "$1/lib/devin-judge.sh"; printf "%s\n" real-secret-0123456789 | vetdd_cred_match "$2"' _ "$SCRIPTS" "$f"
+  [ "$status" -ne 124 ] || { echo "took over 20 s"; false; }
+  [ "$status" -eq 1 ] || { echo "status $status: $output"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r36: the encoded-run check stays fast on many split runs whose pieces the input holds, and a run it cannot check is a hit" {
+  local f="$BATS_TEST_TMPDIR/a.txt" in="$BATS_TEST_TMPDIR/in"
+  mkdir -p "$in"
+  # 3000 groups of five pieces (8 characters, upper case and digits), each piece in the input.
+  perl -e 'srand 7; my @c = ("A".."Z", "a".."z", 0..9); my (@in, @out);
+    for (1 .. 3000) { my @g = map { my $p = join "", map { $c[rand @c] } 1 .. 8; "Q${p}9z" } 1 .. 5; push @in, @g; push @out, join(" and ", @g) }
+    open(my $o, ">", shift) or die; print $o join("\n", @out), "\n"; open(my $i, ">", shift) or die; print $i join("\n", @in), "\n"' "$f" "$in/input.txt"
+  run bounded 30 bash -c '. "$1/lib/common.sh"; . "$1/lib/devin-judge.sh"; vetdd_encoded_runs "$2" "$3"' _ "$SCRIPTS" "$f" "$in"
+  [ "$status" -ne 124 ] || { echo "took over 30 s"; false; }
+  [ "$status" -eq 0 ] || { echo "status $status: $output"; false; }
+  [[ "$output" == *"more runs than can be checked"* ]] || { echo "no hit: $output"; false; }
+}
