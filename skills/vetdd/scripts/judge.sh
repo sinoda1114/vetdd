@@ -770,8 +770,12 @@ attempt_dir="$(mktemp -d "${final_log%.log}.attempt.XXXXXX")" || die "cannot cre
 # a held reply: it is cleared from the attempt directory before anything is written in it.
 why="$(d_acl_clear "$attempt_dir")"
 [ -z "$why" ] || die "$why ($attempt_dir); the judge log is not written there" 1
+# A default list judge.sh cannot see (Linux with no getfacl) still widens what umask 077 creates: the
+# mode is set by hand, here and on every file before it is moved beside the log (chmod also lowers
+# such a list's mask, so its entries grant nothing).
+chmod 700 "$attempt_dir" || die "cannot make $attempt_dir owner-only; the judge log is not written there" 1
 log="$attempt_dir/judge.log"
-( umask 077 && : > "$log" ) || die "cannot write $log" 1
+( umask 077 && : > "$log" && chmod 600 "$log" ) || die "cannot write $log" 1
 # An earlier version kept devin's export beside the log; one left from an earlier run is not this one's.
 rm -f "${final_log%.log}.devin-export.json"
 # Both logins' values as they are at the start, in memory, whichever judge runs: another session may
@@ -856,7 +860,8 @@ fi
 # keep_held <built> <file>: copy <built> to <file> through the attempt directory (no access control
 # list: a copy made straight in the log folder would inherit its list; a rename keeps the file's own).
 keep_held() {
-  ( umask 077 && rm -f "$attempt_dir/held.tmp" "$2" && cp "$1" "$attempt_dir/held.tmp" && mv -f "$attempt_dir/held.tmp" "$2" ) \
+  ( umask 077 && rm -f "$attempt_dir/held.tmp" "$2" && cp "$1" "$attempt_dir/held.tmp" \
+      && chmod 600 "$attempt_dir/held.tmp" && mv -f "$attempt_dir/held.tmp" "$2" ) \
     || die "cannot keep the reply at $2" 1
 }
 
@@ -976,6 +981,7 @@ jq -n --arg model "$model" --arg effort "$effort" --arg invoked_at "$invoked_at"
   || die "cannot write $out.meta.json" 1
 # The verdict and its meta are written: this attempt's log becomes the run's log (until here a failed
 # attempt left the earlier one, which the earlier verdict's meta names, as it was).
+chmod 600 "$log" || die "cannot make $log owner-only; it is left there, not moved to $final_log" 1
 mv -f "$log" "$final_log" || die "cannot move the judge log to $final_log" 1
 rmdir "$attempt_dir" 2>/dev/null
 log="$final_log"

@@ -492,3 +492,17 @@ sneak() {
   [[ "$output" == *"arena-layout.sh: judge.sh sends only to the providers Q4 authorized"*"(now: openai (unset))"* ]] || { echo "$output"; false; }
   [[ "$output" == *"VETDD_JUDGE_PROVIDERS=cognition,openai for Devin"* ]] || { echo "$output"; false; }
 }
+
+@test "r38: the printed arena judge.sh command carries the providers; an invalid value stops before anything is built" {
+  lane ar-a1b2c3 42
+  lane ar-d4e5f6 42
+  run env VETDD_JUDGE_PROVIDERS=cognition "$SCRIPTS/arena-layout.sh" --out "$OUT" --base "$BASE" ar-a1b2c3 ar-d4e5f6
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local cmd; cmd="$(printf '%s\n' "$output" | sed -n 's/^next: //p')"
+  [[ "$cmd" == "VETDD_JUDGE_PROVIDERS=cognition "*"/judge.sh "* ]] || { echo "got [$cmd]"; false; }
+  rm -rf "$OUT"
+  run env VETDD_JUDGE_PROVIDERS=devin "$SCRIPTS/arena-layout.sh" --out "$OUT" --base "$BASE" ar-a1b2c3 ar-d4e5f6
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" != *"next:"* ]] || { echo "$output"; false; }
+  [ ! -e "$OUT" ] || { echo "built"; false; }
+}

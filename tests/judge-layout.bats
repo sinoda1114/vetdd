@@ -1207,13 +1207,53 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
 
 # --- Review round 35 (2026-12-09) ---
 
-@test "r35: the judge's own variables (VETDD_DEVIN_*, VETDD_CODEX_*, VETDD_JUDGE_*) in a run's env_keys do not stop the layout; they are left out of the copy" {
+@test "r35: the judge's own variables (VETDD_DEVIN_*, VETDD_CODEX_*) in a run's env_keys do not stop the layout; they are left out of the copy" {
   VETDD_DEVIN_BIN=x VETDD_DEVIN_TIMEOUT=5 VETDD_CODEX_BIN=y VETDD_JUDGE_PROVIDERS=openai VETDD_ALPHA=1 record_good_slice s2 >/dev/null 2>&1
   jq -e '[.runs[].conditions.env_keys[]] | index("VETDD_DEVIN_BIN")' .vetdd/evidence/s2/meta.json > /dev/null
   run JL --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s2
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   local m="$OUT/c1/evidence/s2/meta.json"
-  [ "$(jq -c '[.runs[].conditions.env_keys] | unique' "$m")" = '[["VETDD_ALPHA"]]' ] || { jq -c '.runs[].conditions' "$m"; false; }
+  # r38: VETDD_JUDGE_* names no model maker, so it stays (the blind check passes it).
+  [ "$(jq -c '[.runs[].conditions.env_keys] | unique' "$m")" = '[["VETDD_ALPHA","VETDD_JUDGE_PROVIDERS"]]' ] || { jq -c '.runs[].conditions' "$m"; false; }
   # The record in the repository is left as it was.
   jq -e '[.runs[].conditions.env_keys[]] | index("VETDD_CODEX_BIN")' .vetdd/evidence/s2/meta.json > /dev/null
+}
+
+# --- Review round 38 (2026-12-10) ---
+
+@test "r38: the printed judge.sh command carries the providers judge.sh reads, so running it later sends to the same ones" {
+  local row v want
+  for row in "unset|openai" "openai|openai" "cognition|cognition" "openai,cognition|cognition,openai" "cognition,openai|cognition,openai"; do
+    v="${row%%|*}"; want="${row#*|}"
+    rm -rf "$OUT"
+    if [ "$v" = unset ]; then
+      run env -u VETDD_JUDGE_PROVIDERS "$SCRIPTS/judge-layout.sh" --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s1
+    else
+      run env VETDD_JUDGE_PROVIDERS="$v" "$SCRIPTS/judge-layout.sh" --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s1
+    fi
+    [ "$status" -eq 0 ] || { echo "[$row] $output"; false; }
+    local cmd; cmd="$(printf '%s\n' "$output" | sed -n 's/^next: //p')"
+    [[ "$cmd" == "VETDD_JUDGE_PROVIDERS=$want "*"/judge.sh "* ]] || { echo "[$row] got [$cmd]"; false; }
+  done
+}
+
+@test "r38: an invalid VETDD_JUDGE_PROVIDERS stops the layout before anything is built, and no command is printed" {
+  local v
+  for v in devin "" "openai,,cognition" "OPENAI" "openai;rm"; do
+    rm -rf "$OUT"
+    run env VETDD_JUDGE_PROVIDERS="$v" "$SCRIPTS/judge-layout.sh" --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s1
+    [ "$status" -eq 2 ] || { echo "[$v] $output"; false; }
+    [[ "$output" == *"VETDD_JUDGE_PROVIDERS"* ]] || { echo "[$v] $output"; false; }
+    [[ "$output" != *"next:"* ]] || { echo "[$v] $output"; false; }
+    [ ! -e "$OUT" ] || { echo "[$v] built"; false; }
+  done
+}
+
+@test "r38: VETDD_JUDGE_* in a run's env_keys stays in the judge's copy; only VETDD_DEVIN_* and VETDD_CODEX_* are left out" {
+  VETDD_DEVIN_BIN=x VETDD_CODEX_BIN=y VETDD_JUDGE_PROVIDERS=openai VETDD_JUDGE_FALLBACK=none VETDD_ALPHA=1 record_good_slice s2 >/dev/null 2>&1
+  jq -e '[.runs[].conditions.env_keys[]] | index("VETDD_JUDGE_PROVIDERS")' .vetdd/evidence/s2/meta.json > /dev/null
+  run JL --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s2
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local m="$OUT/c1/evidence/s2/meta.json"
+  [ "$(jq -c '[.runs[].conditions.env_keys] | unique' "$m")" = '[["VETDD_ALPHA","VETDD_JUDGE_FALLBACK","VETDD_JUDGE_PROVIDERS"]]' ] || { jq -c '.runs[].conditions' "$m"; false; }
 }

@@ -150,6 +150,17 @@ VETDD_ABANDONED_JQ='
   then .[0] | .cause + (if has("replaced_by") then ", replaced by " + .replaced_by else "" end)
   else error("not a mark") end'
 
+# vetdd_judge_providers_now <scripts dir>: the providers judge.sh would read now, as models.sh
+# --providers prints them (unset: openai), only cognition, openai, or cognition,openai; exits 2 with
+# models.sh's message when VETDD_JUDGE_PROVIDERS is invalid. A layout calls it before it builds
+# anything and puts the value in front of the judge.sh command it prints, so that command, run later
+# in another shell, sends to the same providers (never back to the unset default).
+vetdd_judge_providers_now() {
+  local v
+  v="$("$1/models.sh" --providers)" || return 2
+  case "$v" in cognition|openai|cognition,openai) printf '%s\n' "$v" ;; *) return 2 ;; esac
+}
+
 # vetdd_judge_choices <scripts dir> <program name>: after a printed judge.sh command, name how the
 # providers SKILL.md Q4 authorized reach it: judge.sh sends only to those in VETDD_JUDGE_PROVIDERS
 # (unset: openai, so codex judges and Devin is never started). The line shows the value judge.sh

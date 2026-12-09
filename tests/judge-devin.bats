@@ -3512,3 +3512,24 @@ TABLE
   out="$(linux_acl_stubs "$g" 0; d_acl_clear "$BATS_TEST_TMPDIR")"
   [ -z "$out" ] || { echo "clean list: [$out]"; false; }
 }
+
+# --- Review round 38 (2026-12-10) ---
+
+# bats test_tags=no-devin
+@test "r38: tests/run-bats.sh passes over a private TMPDIR whose path the Devin sandbox profile refuses (non-ASCII, a quote, a backslash)" {
+  local name t good
+  good="$BATS_TEST_TMPDIR/good"
+  mkdir -m 700 "$good"
+  for name in "$(printf 'd\343\201\202')" 'd"q' 'd\b'; do
+    t="$BATS_TEST_TMPDIR/$name"
+    mkdir -m 700 "$t"
+    # Alone: no private directory the profile takes, so the Devin tests are told to skip.
+    TMPDIR="$t" XDG_RUNTIME_DIR="" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
+    [ "$status" -eq 0 ] || { echo "[$name] $output"; false; }
+    [[ "$output" == *"RUNBATS_NO_PRIVATE_TMP="*"the Devin sandbox profile"* ]] || { echo "[$name] $output"; false; }
+    # With a usable one after it, that one is taken.
+    TMPDIR="$t" XDG_RUNTIME_DIR="$good" VETDD_RUN_BATS_SKIP_DARWIN=1 VETDD_RUN_BATS_DRY=1 run bash "$BATS_TEST_DIRNAME/run-bats.sh"
+    [ "$status" -eq 0 ] || { echo "[$name] $output"; false; }
+    [ "$output" = "$(cd "$good" && pwd -P)" ] || { echo "[$name] $output"; false; }
+  done
+}

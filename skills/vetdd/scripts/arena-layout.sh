@@ -67,6 +67,10 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$out" ] && [ -n "$base" ] && [ ${#lanes[@]} -gt 0 ] \
   || die "usage: arena-layout.sh --out <new dir> --base <ref> [--allow-secrets <glob>[:<kind>,...]]... [--allow-binary <path>]... [--allow-words <glob>:<word>[,<word>]...]... <lane>..."
+# The providers judge.sh will read (SKILL.md Q4): checked before anything is built, and put in front
+# of the printed judge.sh command. An invalid value builds nothing and prints no command.
+providers_now="$(vetdd_judge_providers_now "$here")" \
+  || die "VETDD_JUDGE_PROVIDERS must be cognition, openai, or cognition,openai (or unset, for openai); nothing was built"
 # out/ is the directory out names, not its parent.
 while [ "${out%/}" != "$out" ] && [ "${out%/}" != "" ]; do out="${out%/}"; done
 [ ! -e "$out" ] && [ ! -L "$out" ] || die "--out $(p "$out") exists; give a new directory"
@@ -190,8 +194,9 @@ if [ ${#green[@]} -eq 1 ]; then
   exit 0
 fi
 printf 'arena-layout.sh: built %s (%d of %d lanes green; the label-to-lane map is variants.json)\n' "$(p "$out/candidates")" "${#green[@]}" "${#lanes[@]}"
-printf 'next: %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> --run-id <id> --rubric-version 1' \
-  "$here/judge.sh" "${here%/scripts}/references/arena-rubric.md" "$out/candidates"
+# providers_now is one of cognition, openai, cognition,openai (checked above): no quoting is needed.
+printf 'next: VETDD_JUDGE_PROVIDERS=%s %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> --run-id <id> --rubric-version 1' \
+  "$providers_now" "$here/judge.sh" "${here%/scripts}/references/arena-rubric.md" "$out/candidates"
 for a in ${allow[@]+"${allow[@]}"}; do printf ' --allow-secrets %q' "$a"; done
 for a in ${awords[@]+"${awords[@]}"}; do printf ' --allow-words %q' "$a"; done
 printf '\n'

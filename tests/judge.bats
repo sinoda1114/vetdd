@@ -1350,3 +1350,36 @@ hold_codex_lock() {
   if /bin/ls -le "${LOG%.log}.reply.json" | grep -q everyone; then /bin/ls -le "${LOG%.log}.reply.json"; false; fi
   if /bin/ls -lde "${LOG%.log}".attempt.* | grep -q everyone; then /bin/ls -lde "${LOG%.log}".attempt.*; false; fi
 }
+
+# --- Review round 38 (2026-12-10) ---
+
+@test "r38: the judge log and a held reply are made owner-only before they are moved beside the log (a default ACL on Linux with no getfacl)" {
+  # Stands in for a default access control list judge.sh cannot see (Linux without getfacl): the
+  # fake codex widens the attempt's log, and a cp shim widens the held reply's temporary copy.
+  local shim="$BATS_TEST_TMPDIR/widen"
+  mkdir -p "$shim"
+  cat > "$shim/cp" <<'SH'
+#!/bin/sh
+/bin/cp "$@" || exit $?
+for last in "$@"; do :; done
+case "$last" in *held.tmp) /bin/chmod 644 "$last" ;; esac
+SH
+  chmod +x "$shim/cp"
+  printf '#!/bin/sh\nfor f in "$FAKE_WIDEN"*/judge.log; do [ -f "$f" ] && /bin/chmod 644 "$f"; done\nexec "%s" "$@"\n' "$VETDD_CODEX_BIN" > "$shim/codex"
+  chmod +x "$shim/codex"
+  local mode row
+  for row in log reply; do
+    rm -rf "${LOG%/*}" "$OUT" "$OUT.meta.json"
+    [ "$row" = log ] || write_reply_with_token
+    PATH="$shim:$PATH" FAKE_WIDEN="${LOG%.log}.attempt." VETDD_CODEX_BIN="$shim/codex" \
+      VETDD_JUDGE_KEEP_ENV="$VETDD_JUDGE_KEEP_ENV FAKE_WIDEN" run judge
+    if [ "$row" = log ]; then
+      [ "$status" -eq 0 ] || { echo "[$row] $output"; false; }
+      mode="$(perl -e 'printf "%o", (stat shift)[2] & 07777' "$LOG")"
+    else
+      [ "$status" -eq 8 ] || { echo "[$row] $output"; false; }
+      mode="$(perl -e 'printf "%o", (stat shift)[2] & 07777' "${LOG%.log}.reply.json")"
+    fi
+    [ "$mode" = 600 ] || { echo "[$row] mode $mode"; false; }
+  done
+}

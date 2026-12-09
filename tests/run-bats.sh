@@ -31,6 +31,11 @@ for c in "${TMPDIR:-}" "$darwin" "${XDG_RUNTIME_DIR:-}"; do
   # judge.sh refuses a temporary directory inside a git repository (or one git cannot tell about):
   # the same check, so such a TMPDIR is passed over.
   vetdd_outside_git_worktree "$c" || { why="$why${why:+; }$c is inside a git repository, or git cannot tell"; continue; }
+  # The Devin sandbox profile refuses a path with a character outside printable ASCII, a quote, or a
+  # backslash (vetdd_devin_sandbox_profile): the same test, so such a TMPDIR is passed over too.
+  if perl -e 'exit($ARGV[0] =~ /[^\x20-\x7e]|["\\]/ ? 0 : 1)' "$c"; then
+    why="$why${why:+; }$c holds a character the Devin sandbox profile refuses"; continue
+  fi
   if w="$(vetdd_private_ancestors "$c")"; then base="$c"; break; fi
   why="$why${why:+; }$w"
 done

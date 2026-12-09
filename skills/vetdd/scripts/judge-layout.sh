@@ -104,6 +104,10 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$out" ] && [ -n "$reply" ] && [ -n "$base" ] && [ ${#slices[@]} -gt 0 ] \
   || die "usage: judge-layout.sh --out <dir> --reply <file> --base <git ref> [--allow-secrets <glob>[:<kind>,...]]... [--allow-binary <path>]... [--include-new <path>]... [--allow-words <glob>:<word>,...]... [--verify-artifacts <path>]... [--before-close] [--lane] <slice-id>..."
+# The providers judge.sh will read (SKILL.md Q4): checked before anything is built, and put in front
+# of the printed judge.sh command. An invalid value builds nothing and prints no command.
+providers_now="$(vetdd_judge_providers_now "$here")" \
+  || die "VETDD_JUDGE_PROVIDERS must be cognition, openai, or cognition,openai (or unset, for openai); nothing was built"
 [ -f "$reply" ] && [ ! -L "$reply" ] || die "--reply must be a regular file"
 . "$here/lib/secret-patterns.sh"
 . "$here/lib/text.sh"
@@ -504,12 +508,12 @@ for s in "${slices[@]}"; do
   list="$(jq -r "$SEND" "$meta" 2>/dev/null)" || die "could not read the evidence of slice $s (its meta.json is malformed)" 1
   mkdir -p "$C/evidence/$s/runs" || die "cannot create $C/evidence/$s" 1
   cp -- "$meta" "$C/evidence/$s/meta.json" || die "cannot copy the evidence of $s" 1
-  # The names of the judge's own settings (VETDD_DEVIN_*, VETDD_CODEX_*, VETDD_JUDGE_*) a run was
-  # recorded under say nothing about the run, and they name a model maker, which the judge's blind
-  # check refuses: the copy leaves them out of env_keys (the record in the repository keeps them).
-  if jq -e '[.. | objects | .env_keys? | arrays | .[] | strings | select(test("^VETDD_(DEVIN|CODEX|JUDGE)_"))] | length > 0' \
+  # The names of the judge's own settings that name a model maker (VETDD_DEVIN_*, VETDD_CODEX_*),
+  # which the judge's blind check refuses, are left out of env_keys in the copy (the record in the
+  # repository keeps them). VETDD_JUDGE_* names none and stays: a run may have checked the providers.
+  if jq -e '[.. | objects | .env_keys? | arrays | .[] | strings | select(test("^VETDD_(DEVIN|CODEX)_"))] | length > 0' \
       "$meta" > /dev/null 2>&1; then
-    jq '(.. | objects | select(.env_keys? | type == "array") | .env_keys) |= map(select(type != "string" or (test("^VETDD_(DEVIN|CODEX|JUDGE)_") | not)))' \
+    jq '(.. | objects | select(.env_keys? | type == "array") | .env_keys) |= map(select(type != "string" or (test("^VETDD_(DEVIN|CODEX)_") | not)))' \
       "$meta" > "$C/evidence/$s/meta.json" || die "cannot copy the evidence of $s" 1
   fi
   while IFS="$(printf '\t')" read -r what p; do
@@ -609,8 +613,9 @@ elif [ "$blind_rc" -ne 0 ]; then
 fi
 
 printf 'judge-layout.sh: built %s\n' "$out"
-printf 'next: %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> --run-id <id> --rubric-version <n>' \
-  "$here/judge.sh" "${here%/scripts}/references/final-judge-rubric.md" "$out"
+# providers_now is one of cognition, openai, cognition,openai (checked above): no quoting is needed.
+printf 'next: VETDD_JUDGE_PROVIDERS=%s %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> --run-id <id> --rubric-version <n>' \
+  "$providers_now" "$here/judge.sh" "${here%/scripts}/references/final-judge-rubric.md" "$out"
 for a in ${allow_out[@]+"${allow_out[@]}"}; do printf ' --allow-secrets %q' "$a"; done
 for a in ${awords_out[@]+"${awords_out[@]}"}; do printf ' --allow-words %q' "$a"; done
 printf '\n'
