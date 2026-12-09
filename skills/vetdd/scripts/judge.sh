@@ -420,7 +420,10 @@ trap 'exit 129' HUP
 # return 0. What counts is the setting in effect: the top level with the table of the selected profile
 # (profile = "<name>", [profiles.<name>]) over it. A model_provider other than openai, or
 # openai_base_url, chatgpt_base_url, or forced_chatgpt_workspace_id, refuses; a provider only defined
-# ([model_providers.x]) does not. A file that cannot be read as TOML refuses too.
+# ([model_providers.x]) does not. A file that cannot be read as TOML refuses too. With system as a third
+# argument (a file codex loads even with --ignore-user-config), an MCP server that is not turned off
+# (enabled = false) refuses as well: codex would offer it to the judge, and what the judge read could
+# reach it (-c mcp_servers={} does not remove one).
 codex_config_check() {
   "$1" -I -c '
 import sys, tomllib
@@ -440,9 +443,15 @@ bad = []
 if eff.get("model_provider", "openai") != "openai":
     bad.append("model_provider")
 bad += [k for k in ("openai_base_url", "chatgpt_base_url", "forced_chatgpt_workspace_id") if k in eff]
+if len(sys.argv) > 2 and sys.argv[2] == "system":
+    servers = eff.get("mcp_servers")
+    if servers is not None and not isinstance(servers, dict):
+        bad.append("mcp_servers")
+    elif any(not (isinstance(v, dict) and v.get("enabled") is False) for v in (servers or {}).values()):
+        bad.append("mcp_servers")
 if bad:
     print("sets " + ", ".join(bad)); sys.exit(1)
-' "$2" 2>/dev/null
+' "$2" ${3:+"$3"} 2>/dev/null
 }
 
 # codex_skills_off <config.toml>: the -c value that keeps off the skills the file turns off
@@ -507,7 +516,7 @@ if out:
 # only under VETDD_TEST=1, for the tests). No file: no python is needed. Otherwise the first of python3.14
 # to python3.11 and python3 that can import tomllib reads them; none refuses.
 codex_config_refusal() {
-  local files="" f d py="" c why sys=/etc/codex
+  local files="" f d py="" c why kind sys=/etc/codex
   [ "${VETDD_TEST:-}" != 1 ] || [ -z "${VETDD_CODEX_SYSTEM_DIR:-}" ] || sys="$VETDD_CODEX_SYSTEM_DIR"
   [ ! -e "$1/config.toml" ] || files="$1/config.toml"
   for f in "$sys/config.toml" "$sys/managed_config.toml"; do
@@ -537,7 +546,8 @@ $f" ;; esac
   done
   [ -n "$py" ] || { printf '%s cannot be checked: no python3 with tomllib (3.11 or later) was found' "$(printf '%s' "$files" | head -n 1)"; return 1; }
   while IFS= read -r f; do
-    why="$(codex_config_check "$py" "$f")" || { printf '%s %s' "$f" "${why:-cannot be checked}"; return 1; }
+    kind=""; [ "$f" != "$sys/config.toml" ] && [ "$f" != "$sys/managed_config.toml" ] || kind=system
+    why="$(codex_config_check "$py" "$f" $kind)" || { printf '%s %s' "$f" "${why:-cannot be checked}"; return 1; }
   done <<< "$files"
   return 0
 }
@@ -573,6 +583,8 @@ $(vetdd_codex_values "$user_home/auth.json")"
   auth_sum="$(vetdd_sha256 "$user_home/auth.json")" || die "cannot read $user_home/auth.json" 3
   # One private directory (0700) holds the judge's CODEX_HOME and its HOME.
   priv="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-codex.XXXXXX")" || die "cannot create a temporary directory" 1
+  why="$(d_acl_clear "$priv")"
+  [ -z "$why" ] || die "$why; set TMPDIR to a directory without one" 1
   jhome="$priv/codex"; judge_home="$priv/home"
   mkdir "$jhome" "$judge_home" || { rm -rf "$priv"; die "cannot create $jhome" 1; }
   ln -s "$user_home/auth.json" "$jhome/auth.json" || die "cannot link the codex login into $jhome" 1
@@ -623,6 +635,10 @@ codex_private() ( clear_codex_env && exec "$codex" "$@" )
 # rests on the relative paths, on nothing in the copy naming the original path (the blind check
 # below refuses those paths), and on the prompt.
 work="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-judge.XXXXXX")" || die "cannot create a temporary directory" 1
+# An access control list TMPDIR passes on (one that lets others read) would reach the judge input,
+# codex's output (which may quote a login), and the reply: it is cleared before anything is made here.
+why="$(d_acl_clear "$work")"
+[ -z "$why" ] || die "$why; set TMPDIR to a directory without one" 1
 jdir="$work/judge"
 mkdir "$jdir" "$work/args" || die "cannot create $jdir" 1
 vetdd_outside_git_worktree "$work" \

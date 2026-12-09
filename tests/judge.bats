@@ -1276,3 +1276,48 @@ hold_codex_lock() {
   VETDD_CODEX_SYSTEM_DIR="$sys" run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+
+# --- Review round 31 (2026-12-09) ---
+
+@test "r31: a system codex config (/etc/codex) with an MCP server that is not turned off keeps codex from running; one turned off does not" {
+  local sys="$BATS_TEST_TMPDIR/etc-codex" f
+  for f in config.toml managed_config.toml; do
+    rm -rf "$sys"; mkdir -p "$sys"
+    printf '[mcp_servers.mail]\ncommand = "mail-mcp"\n' > "$sys/$f"
+    rm -f "$FAKE_ARGS"
+    VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+    [ "$status" -eq 3 ] || { echo "$f: $output"; false; }
+    [[ "$output" == *"$sys/$f"*mcp_servers* ]] || { echo "$f: $output"; false; }
+    [ ! -e "$FAKE_ARGS" ] || { echo "$f: codex ran"; false; }
+  done
+  # Under the selected profile too.
+  printf 'profile = "p"\n[profiles.p.mcp_servers.mail]\ncommand = "mail-mcp"\n' > "$sys/config.toml"
+  rm -f "$sys/managed_config.toml"
+  VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+  [ "$status" -eq 3 ] || { echo "profile: $output"; false; }
+  # A server turned off (enabled = false) is not offered: codex runs.
+  printf '[mcp_servers.mail]\ncommand = "mail-mcp"\nenabled = false\n' > "$sys/config.toml"
+  VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+  [ "$status" -eq 0 ] || { echo "off: $output"; false; }
+  # The user's own config, which the judge ignores, may keep its MCP servers.
+  rm -f "$sys/config.toml"
+  printf '[mcp_servers.mail]\ncommand = "mail-mcp"\n' > "$HOME/.codex/config.toml"
+  VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+  [ "$status" -eq 0 ] || { echo "user config: $output"; false; }
+}
+
+@test "r31: an inherited ACL on TMPDIR that lets others read does not reach codex's output or its reply (macOS)" {
+  [ "$(uname -s)" = Darwin ] || skip "macOS access control lists"
+  local t="$BATS_TEST_TMPDIR/tmpacl" w="$BATS_TEST_TMPDIR/codexwrap"
+  mkdir -m 700 "$t"
+  /bin/chmod +a "everyone allow read,list,search,readattr,readextattr,readsecurity,file_inherit,directory_inherit" "$t"
+  mkdir -p "$w"
+  printf '#!/bin/sh\nprev=""\nfor a in "$@"; do if [ "$prev" = -o ]; then d="$(dirname "$a")"; /bin/ls -lde "$d" > "%s/acl.dir" 2>&1; /bin/ls -le "$d" > "%s/acl.files" 2>&1; fi; prev="$a"; done\nexec "%s" "$@"\n' \
+    "$w" "$w" "$VETDD_CODEX_BIN" > "$w/codex"
+  chmod +x "$w/codex"
+  TMPDIR="$t" VETDD_CODEX_BIN="$w/codex" run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -s "$w/acl.dir" ] || { echo "the wrapper did not see -o"; false; }
+  grep -q 'codex.out' "$w/acl.files" || { cat "$w/acl.files"; false; }
+  if grep -q 'everyone' "$w/acl.dir" "$w/acl.files"; then cat "$w/acl.dir" "$w/acl.files"; false; fi
+}

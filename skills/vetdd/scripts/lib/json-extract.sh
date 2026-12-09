@@ -80,7 +80,8 @@ vetdd_last_json_object() {
         if ($ch eq "\"") { $ins = 1 } elsif ($ch eq "{" || $ch eq "[") { $d++ }
         elsif ($ch eq "}" || $ch eq "]") { $d--; return $k + 1 if $d == 0 }
       }
-      return -1 };
+      # Past the window with text left: whether it closes is not known (-2), not "never closes".
+      return $lim < $n ? -2 : -1 };
     # $jsonlike->(position, closed): whether the "[" there opens a JSON-like array. Its first element
     # must read as JSON: an object or an array by its brackets (it need not parse: [[1,2,], {...}]),
     # anything else by decoding. A closed one: a comma, the closing bracket, or the start of another
@@ -94,11 +95,16 @@ vetdd_last_json_object() {
       my $q;
       if (substr($s, $p, 64) =~ /^(\[\s*)(?:\{|\[\s*(?:[\[{"0-9\]-]|true\b|false\b|null\b))/) {
         $q = $objend->($p + length $1);
+        # A first element longer than the window: whether this is an array cannot be told, and an
+        # object after it could be one of its elements, so no object is taken (the judge falls back).
+        exit 1 if $q == -2;
         return 0 if $q < 0;
       } else {
         my $win = substr($s, $p + 1, 1 << 18);
         $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);
         my ($v, $used) = eval { JSON::PP->new->allow_nonref->decode_prefix($win) };
+        # A value cut off by the window (a string longer than it): as above, no object is taken.
+        exit 1 if !defined $used && $p + 1 + length($win) < $n && $@ =~ /unexpected end/;
         return 0 unless defined $used;
         $q = $p + 1 + $used;
       }
@@ -114,6 +120,7 @@ vetdd_last_json_object() {
         my $win = substr($s, $q, 1 << 16);
         $decoded += length $win; exit 1 if $decoded > 8 * (1 << 20);
         my ($v, $used) = eval { JSON::PP->new->allow_nonref->decode_prefix($win) };
+        exit 1 if !defined $used && $q + length($win) < $n && $@ =~ /unexpected end/;
         return 0 unless defined $used;
         $q += $used;
       }

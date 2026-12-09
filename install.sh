@@ -77,6 +77,17 @@ elif [ ! -f "$codex_home/auth.json" ]; then
 elif [ -n "$(find -H "$codex_home/auth.json" -maxdepth 0 \( -perm -g+r -o -perm -o+r \) 2>/dev/null)" ]; then
   say "WARNING: your codex login ($codex_home/auth.json) is readable by others; run chmod 600 on it"
 fi
+# judge.sh reads codex's config.toml files (the user's and the system's /etc/codex) with a python3 that
+# has tomllib (3.11 or later) before it runs codex, and stops (exit 3) without one.
+if command -v codex >/dev/null 2>&1 \
+  && { [ -e "$codex_home/config.toml" ] || [ -e /etc/codex/config.toml ] || [ -e /etc/codex/managed_config.toml ]; }; then
+  py_ok=""
+  for c in python3.14 python3.13 python3.12 python3.11 python3; do
+    command -v "$c" >/dev/null 2>&1 && "$c" -I -c 'import tomllib' >/dev/null 2>&1 && { py_ok=1; break; }
+  done
+  [ -n "$py_ok" ] \
+    || say "WARNING: no python3 with tomllib (3.11 or later): the codex judge reads your codex config.toml with it first, and stops (exit 3) without one. Install Python 3.11 or later"
+fi
 
 # own_group: the gid of a user-private group (named after the user, with no other member, listed or
 # as a primary group), whose write bit is the user's alone; empty when that cannot be checked (no

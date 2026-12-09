@@ -3035,3 +3035,15 @@ W
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -z "$output" ] || { echo "a harmless reply was taken for an encoded run: $output"; false; }
 }
+
+# bats test_tags=no-devin
+@test "r31: json-extract: an array whose first element runs past the scan window yields no object, not an element of it" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt"
+  perl -e 'print "Here: [{\"pad\": \"", "x" x 300000, "\"}, {\"eval_id\":\"e\",\"labels\":{}},]\n"' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "object: ${output:0:200}"; false; }
+  perl -e 'print "Here: [\"", "x" x 300000, "\", {\"eval_id\":\"e\",\"labels\":{}},]\n"' > "$f"
+  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "string: ${output:0:200}"; false; }
+}

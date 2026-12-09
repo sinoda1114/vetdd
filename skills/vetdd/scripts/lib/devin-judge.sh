@@ -715,18 +715,19 @@ d_cred_servers() {
 }
 
 # d_acl_clear <dir>: remove every access control list entry from <dir> (one inherited from TMPDIR
-# included), so nothing made under it inherits one; print why when one is left, or nothing. macOS:
+# included), so nothing made under it inherits one; print why when one is left, or nothing. judge.sh
+# clears its own temporary folders (the judge input, codex's output, codex's private home) too. macOS:
 # /bin/chmod -N, then /bin/ls -lde lists no entry. Linux: setfacl -b -k when there is one, then
 # getfacl lists no named or default entry. Elsewhere (no getfacl) there is nothing to read.
 d_acl_clear() {
   if [ "$(uname -s)" = Darwin ]; then
     /bin/chmod -N "$1" 2>/dev/null || true
     [ "$(/bin/ls -lde "$1" 2>/dev/null | wc -l | tr -d ' ')" = 1 ] \
-      || printf "an access control list on devin's temporary folder could not be removed"
+      || printf "an access control list on the temporary folder %s could not be removed" "$1"
   elif command -v getfacl >/dev/null 2>&1; then
     command -v setfacl >/dev/null 2>&1 && setfacl -b -k "$1" 2>/dev/null
     getfacl -pn "$1" 2>/dev/null | awk -F: '/^#/ || NF < 3 { next } $1 == "default" || ($2 != "" && $1 != "mask") { found = 1 } END { exit found }' \
-      || printf "an access control list on devin's temporary folder could not be removed"
+      || printf "an access control list on the temporary folder %s could not be removed" "$1"
   fi
 }
 

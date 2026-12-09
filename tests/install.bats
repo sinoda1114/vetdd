@@ -746,3 +746,13 @@ fake_upg() {
   PATH="$(without codex)" run "$INSTALL"
   [[ "$output" == *"WARNING: codex not found: by default"*"codex is the only judge"* ]] || { echo "$output"; false; }
 }
+
+@test "r31: a codex config.toml with no python3 that has tomllib warns that the codex judge stops" {
+  printf 'model = "x"\n' > "$HOME/.codex/config.toml"
+  PATH="$(without python3 python3.11 python3.12 python3.13 python3.14)" run "$INSTALL"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"WARNING:"*"tomllib"* ]] || { echo "$output"; false; }
+  rm "$HOME/.codex/config.toml"
+  PATH="$(without python3 python3.11 python3.12 python3.13 python3.14)" run "$INSTALL"
+  [[ "$output" != *"tomllib"* ]] || { echo "$output"; false; }
+}
