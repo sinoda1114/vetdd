@@ -1240,7 +1240,8 @@ JSONC
 @test "r7: an export past its size limit is not parsed; the run stops" {
   echo bigexport > "$D/mode"
   run judge
-  expect_stop_after_run "export is too large"
+  # The size check after devin exits catches it before the export is read (r25).
+  expect_stop_after_run "grew past"
 }
 
 @test "r7: a codex reply quoting a value of the codex login exits 8 and is not written" {
@@ -1716,7 +1717,11 @@ folds_long_s() {
   both_ws="$(both "$ws" | sed 's/.*/(subpath "&")/' | paste -sd ' ' -)"
   pwhome="$(perl -e 'print((getpwuid($<))[7])')"
   utmp="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || utmp=""
-  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} "$TMPDIR")"
+  # Then the candidates, their run directory and its git root, and the output directory and its git root.
+  local rtop otop
+  rtop="$(git -C "${CAND%/*}" rev-parse --show-toplevel 2>/dev/null)" || rtop=""
+  otop="$(git -C "$(dirname "$OUT")" rev-parse --show-toplevel 2>/dev/null)" || otop=""
+  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp ${utmp:+"$utmp"} "$TMPDIR" "$CAND" "${CAND%/*}" ${rtop:+"$rtop"} "$(dirname "$OUT")" ${otop:+"$otop"})"
   # The same folders through the data volume firmlink, then /.vol (macOS).
   if [ -d /System/Volumes/Data ]; then
     deny="$(printf '%s\n' "$deny"; printf '%s\n' "$deny" | grep -v '^/System/Volumes/Data/' | sed 's#^#/System/Volumes/Data#')"
@@ -2551,4 +2556,84 @@ W
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   printf '%s\n' "$output" | grep -E '^ok [0-9]+ r22: json-extract: broken inputs' | grep -vq '# skip' || { echo "$output"; false; }
   printf '%s\n' "$output" | grep -E '^ok [0-9]+ fallback: devin is not logged in' | grep -q '# skip' || { echo "$output"; false; }
+}
+
+@test "r25: a TMPDIR that others can write is refused before devin's login is copied into it" {
+  local t="$BATS_TEST_TMPDIR/opentmp" w="$BATS_TEST_TMPDIR/cpwrap" realcp
+  mkdir -m 700 "$t" && chmod 777 "$t"
+  realcp="$(command -v cp)"
+  mkdir -p "$w"
+  printf '#!/bin/sh\nfor a in "$@"; do case "$a" in *credentials.toml) echo "$a" >> "%s/copied";; esac; done\nexec "%s" "$@"\n' "$w" "$realcp" > "$w/cp"
+  chmod +x "$w/cp"
+  TMPDIR="$t" PATH="$w:$PATH" run judge
+  chmod 700 "$t"
+  expect_fallback "TMPDIR"
+  [ ! -e "$w/copied" ] || { cat "$w/copied"; false; }
+}
+
+@test "r25: devin output past the cap that ends before the watchdog looks is still caught after devin exits (exit 3)" {
+  mv "$D/devin" "$D/devin-real"
+  cat > "$D/devin" <<'W'
+#!/bin/sh
+d="$(cd "$(dirname "$0")" && pwd)"
+case "$1" in auth|plugins|--version) exec "$d/devin-real" "$@" ;; esac
+"$d/devin-real" "$@"
+dd if=/dev/zero bs=1048576 count=17 >&2 2>/dev/null
+exit 0
+W
+  chmod +x "$D/devin"
+  run judge
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"grew past"* ]] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+}
+
+# bats test_tags=no-devin
+@test "r25: tests/run-bats.sh finds its own directory with CDPATH set" {
+  cd "$BATS_TEST_DIRNAME/.."
+  CDPATH=. VETDD_RUN_BATS_DRY=1 run bash tests/run-bats.sh
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -d "$(printf '%s\n' "$output" | head -n 1)" ] || { echo "$output"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r25: json-extract: a correction after the verdict with schema fields but no ids is the answer (for the schema check to refuse), never the provisional verdict" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+{"winner":"c2","confidence":"high"}	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: {"winner":"c2","confidence":"high"}\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: {"winner":"c2",}\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: {"winner":"c2"\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\nNote: {"files": 3}\n
+TABLE
+}
+
+@test "r25: a correction with schema fields after devin's verdict is never replaced by the provisional verdict" {
+  { jq -c . "$D/reply.json"; printf 'Correction: {"winner": "c2", "confidence": "low"}\n'; } > "$D/agentmsg"
+  run judge
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ] || [ "$(jq -r '.eval_id // empty' "$OUT")" != kata-1 ] || { cat "$OUT"; false; }
+}
+
+@test "r25: devin's sandbox denies reading the candidates, their run directory, its git root, and the output's directory" {
+  local repo="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$repo/runs/r1"
+  git -C "$repo" init -q
+  cp -R "$CAND" "$repo/runs/r1/candidates"
+  printf '{"c1": "alpha-lane", "c2": "beta-lane"}\n' > "$repo/runs/r1/variants.json"
+  "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$repo/runs/r1/candidates" --out "$OUT" \
+    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1 > "$BATS_TEST_TMPDIR/o.txt" 2>&1 || { cat "$BATS_TEST_TMPDIR/o.txt"; false; }
+  local p
+  for p in "$repo/runs/r1/candidates" "$repo/runs/r1" "$repo" "$PROJ/runs" "$PROJ"; do
+    p="$(cd "$p" && pwd -P)"
+    grep -qxF "(deny file-read* (subpath \"$p\"))" "$SBX/seen.sb" || { echo "$p not denied"; grep deny "$SBX/seen.sb"; false; }
+  done
 }

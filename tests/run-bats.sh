@@ -8,6 +8,8 @@
 # and RUNBATS_NO_PRIVATE_TMP (the reason) tells the tests that need the Devin judge to skip. Its
 # name does not start with VETDD_: evidence.sh records every VETDD_ name it sees.
 set -u
+# With CDPATH set, cd prints the directory it found, and the paths below would hold two lines.
+unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/helpers/private-tmp.bash"
 darwin=""; [ "$(uname -s)" != Darwin ] || darwin="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)"

@@ -56,7 +56,7 @@ vetdd_abs_exe() {
 # other runs, worktrees, and the codex fallback's input live there), then allowed back for <root>, <copy>, <devin>'s own file (as given and real: a single-file devin under a denied temporary folder still starts), and <prompt>; the last matching rule wins.
 # Each path is named as given and as its real path, and under /System/Volumes/Data (with /.vol)
 # where those exist. What stays readable is the system's folders and
-# anything outside those (a repository outside HOME, for one).
+# anything outside those (a repository outside HOME that this run does not use, for one).
 # Returns 2, writing nothing, when a path holds a character outside printable ASCII, a quote, or a
 # backslash (the profile's string syntax is not JSON; such a path could name another one), or when
 # <root> holds <copy> (devin could write the copy); 3 when devin (or its real path) is under HOME,
@@ -70,7 +70,10 @@ vetdd_devin_sandbox_profile() {
     my $pw = (getpwuid($<))[7];
     my @names = do { my %s; grep { !$s{$_}++ } ($bin, grep { defined } realpath($bin)) };
     my @w = both($root); my @c = both($ws); my @l = both($pf);
-    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", $utmp, $tmp);
+    # D_DENY (one path per line): more folders to deny, the candidates, their run directory, its git
+    # root, and the output directory and its git root (variants.json and the judge logs live there).
+    my @deny = both($home, $pw, "/Users", "/Volumes", "/private/tmp", $utmp, $tmp,
+      split /\n/, ($ENV{D_DENY} // ""));
     # The same folders by their other names: through the data volume firmlink and by inode under
     # /.vol. The sandbox refuses those already (it checks the file, not the name); listing them
     # keeps that true should it ever go by the name.
@@ -338,6 +341,9 @@ d_run_limited() {
   # answers kill -0); it is stopped now. A devin that exited 0 before its deadline did finish in time;
   # one that exited 0 after it (it got TERM, and its handler exits 0) did not.
   [ "$d_rc" -ne 0 ] || [ $((SECONDS - d_t0)) -ge "$d_limit" ] || rm -f "$d_root/timed-out"
+  # The watchdog looks every half second: output written past the cap between its looks, by a devin
+  # that then exited, is caught here.
+  ! d_over_cap "$d_o" "$d_e" "$d_root/export.json" || : > "$d_root/too-large"
   return "$d_rc"
 }
 
@@ -639,6 +645,24 @@ d_acl_ok() {
   fi
 }
 
+# d_dir_private <dir>: print why <dir> (physical path) or a directory above it can be written by
+# another user (group or others write, owned by someone but the user or root, or an access control
+# list entry that lets others add or change entries), or nothing when none can.
+d_dir_private() {
+  local dir uid
+  uid="$(id -u)" || { printf "the user id cannot be read (id -u)"; return 0; }
+  dir="$(cd "$1" 2>/dev/null && pwd -P)" || { printf "TMPDIR cannot be entered"; return 0; }
+  while :; do
+    if [ -n "$(find "$dir" -maxdepth 0 \( -perm -g+w -o -perm -o+w -o \( ! -user "$uid" ! -user 0 \) \) -print 2>/dev/null)" ]; then
+      printf "TMPDIR or a directory above it can be written by other users or is owned by another user"
+      return 0
+    fi
+    d_acl_ok "$dir" || { printf "TMPDIR or a directory above it has an access control list entry that lets other users add or change entries"; return 0; }
+    [ "$dir" != / ] || return 0
+    dir="$(dirname "$dir")"
+  done
+}
+
 # d_refuse_workspace: why devin must not start in $d_ws, or nothing. Devin reads project settings and
 # hooks (.devin, .cognition, .windsurf, .agents, in any letter case: macOS file systems usually ignore
 # case; a dangling link counts) from its workspace, every directory above it, and possibly the
@@ -730,6 +754,11 @@ vetdd_devin_judge() {
   d_cred="$(vetdd_abs_dir "${XDG_DATA_HOME:-$HOME/.local/share}/devin/credentials.toml")"
   [ -f "$d_cred" ] \
     || { fallback_reason="devin is not logged in (no devin/credentials.toml in its data directory); run \`devin auth login\`"; return 1; }
+  # The login is copied under TMPDIR: every directory above where it goes must be the user's own
+  # (or root's) and writable by no one else, mode bits and access control lists, before the copy is
+  # made (a directory others can write could have its entries swapped under the copy).
+  d_why="$(d_dir_private "${TMPDIR:-/tmp}")"
+  [ -z "$d_why" ] || { fallback_reason="$d_why, so devin's login is not copied there and devin is not used; set TMPDIR to a directory only you can write"; return 1; }
   # Fresh roots inside fresh private directories: nothing in them was there before this run.
   dpriv="$(mktemp -d "${TMPDIR:-/tmp}/vetdd-devin.XXXXXX")" || die "cannot create a temporary directory" 1
   dpriv="$(vetdd_abs_dir "$dpriv")"
@@ -790,8 +819,16 @@ $(d_cred_values "$d_cred")"
   [ -z "$d_why" ] || { fallback_reason="$d_why"; return 1; }
   { cat "$work/prompt.txt" && printf '\n' && render_block 2; } > "$d_root/prompt.txt" \
     || die "cannot render the output contract of references/judge-prompt.md" 1
+  # The candidates, their run directory (variants.json), the output directory (the judge logs), and
+  # the git root of each are denied to devin's reads too: a candidate's text could name them.
+  d_odir="$(dirname "$out")"
+  d_deny="$cand
+${cand%/*}
+$(vetdd_git_isolated -C "${cand%/*}" rev-parse --show-toplevel 2>/dev/null)
+$d_odir
+$(vetdd_git_isolated -C "$d_odir" rev-parse --show-toplevel 2>/dev/null)"
   d_rc=0
-  vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
+  D_DENY="$d_deny" vetdd_devin_sandbox_profile "$d_path" "$d_root/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
     "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR:-/tmp}" || d_rc=$?
   case "$d_rc" in
     0) ;;
@@ -978,7 +1015,8 @@ $(d_cred_values "$d_cred")"
   elif [ "$d_rc" -ne 1 ]; then
     die "the judge's final answer could not be checked against the login values (devin's credentials and codex's auth.json); nothing of it was written to $out or kept" 8
   fi
-  VETDD_JSON_KEYS="eval_id run_id rubric_version labels" vetdd_last_json_object "$d_root/answer.txt" > "$work/reply.json" \
+  VETDD_JSON_KEYS="eval_id run_id rubric_version labels" VETDD_JSON_FIELDS="criteria verdicts winner confidence conditions_check disagreements" \
+    vetdd_last_json_object "$d_root/answer.txt" > "$work/reply.json" \
     || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's final answer (the last agent step of its export)"; return 1; }
   # A match exits 8 rather than falling back, whatever the value (a non-secret one such as an e-mail
   # address included): a reply that quotes the login file shows the judge read it, as a candidate

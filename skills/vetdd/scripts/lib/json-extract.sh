@@ -28,6 +28,9 @@ vetdd_last_json_object() {
     exit 1 if length($s) > $max;
     my ($n, $i, $best, $open, $walked, $decoded) = (length $s, 0, undef, 0, 0, 0);
     my $json = JSON::PP->new; my @keys = split " ", ($ENV{VETDD_JSON_KEYS} // ""); my $keyed;
+    # @fields (VETDD_JSON_FIELDS): the other fields of a reply (winner, confidence ...). An object after the
+    # keyed one that has one of them, or a key, is a correction: the answer, never the verdict before it.
+    my @fields = split " ", ($ENV{VETDD_JSON_FIELDS} // ""); my @named = (@keys, @fields);
     # $broken: where the last "{" span that did not parse ends. An object inside it (conditions_check
     # in a verdict with a stray comma) is part of that broken object, not a reply of its own.
     my $broken = -1;
@@ -108,7 +111,7 @@ vetdd_last_json_object() {
         # cut off before its closing brace) is no answer either: the provisional verdict is not kept.
         if ($c eq "{" && defined $keyed && $top) {
           my $rest = substr($s, $i); $walked += length $rest; exit 1 if $walked > 20_000_000;
-          $badlate = 1 if grep { $rest =~ /"\Q$_\E"\s*:/ } @keys;
+          $badlate = 1 if grep { $rest =~ /"\Q$_\E"\s*:/ } @named;
         }
         # A JSON-like array that never closes was cut off: nothing after it is a candidate.
         $inarr = $i if $c eq "[" && $inarr > $n && $jsonlike->($i);
@@ -131,13 +134,13 @@ vetdd_last_json_object() {
           $best = $span if $i > $broken;
           my $have = grep { exists $v->{$_} } @keys;
           if (@keys && $have == @keys) { $keyed = $span; $partial = undef; $badlate = 0 }
-          elsif ($have && $i > $broken) { $partial = $span }
+          elsif (($have || grep { exists $v->{$_} } @fields) && $i > $broken) { $partial = $span }
         }
         $i = $j + 1; next }
       $broken = $j if $c eq "{" && $j > $broken;
       $jbroken = $j if $c eq "{" && $j > $jbroken && $objlike->($i);
       $arrend = $j if $c eq "[" && $j > $arrend && $jsonlike->($i);
-      $badlate = 1 if $c eq "{" && $top && defined $keyed && grep { $span =~ /"\Q$_\E"\s*:/ } @keys;
+      $badlate = 1 if $c eq "{" && $top && defined $keyed && grep { $span =~ /"\Q$_\E"\s*:/ } @named;
       $i++;
     }
     # The keys only rank the candidates: an object missing one (a verdict without labels) is still
