@@ -435,12 +435,21 @@ trap 'exit 129' HUP
 # argument (a file codex loads even with --ignore-user-config), an MCP server that is not turned off
 # (enabled = false) refuses as well: codex would offer it to the judge, and what the judge read could
 # reach it (-c mcp_servers={} does not remove one). An otel exporter that is not "none", at the top
-# level or in the selected profile, refuses in every file.
+# level or in the selected profile, refuses in every file. A file that is not a regular file (a FIFO,
+# or a link to one) refuses without being read, so judge.sh never waits on it.
 codex_config_check() {
   "$1" -I -c '
-import sys, tomllib
+import os, stat, sys, tomllib
+# Opened without waiting (a FIFO would wait for a writer) and read only when it is a regular file
+# (checked on the open file, so it cannot be swapped between a check and the read).
 try:
-    with open(sys.argv[1], "rb") as f:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
+except OSError:
+    print("cannot be opened"); sys.exit(1)
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    os.close(fd); print("is not a regular file (a FIFO, a device, a directory, or a link to one), so it is not read"); sys.exit(1)
+try:
+    with os.fdopen(fd, "rb") as f:
         c = tomllib.load(f)
 except Exception:
     print("cannot be read as TOML"); sys.exit(1)
@@ -511,8 +520,12 @@ def tq(s):
         else:
             out.append("\\u%04X" % o)
     return "\"" + "".join(out) + "\""
+import os, stat
 try:
-    with open(sys.argv[1], "rb") as f:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd); sys.exit(1)
+    with os.fdopen(fd, "rb") as f:
         c = tomllib.load(f)
 except Exception:
     sys.exit(1)

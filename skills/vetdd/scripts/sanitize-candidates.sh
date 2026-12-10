@@ -294,10 +294,19 @@ copy_into() {
     tar_copy "$src_abs/.vetdd/evidence" "$1/evidence" || die "copying the evidence failed" 1
     # As judge-layout.sh does: the judge's own settings (VETDD_DEVIN_*, VETDD_CODEX_*) in a run's
     # env_keys are left out of the copy, which the blind check would refuse; the workspace keeps them.
-    local m
+    local m d
     while IFS= read -r -d '' m; do
       # Through $work (outside the copy): a file of the evidence named meta.json.tmp stays as it is.
-      vetdd_drop_judge_env_keys "$m" "$work/meta.json.tmp" && mv -f "$work/meta.json.tmp" "$m" || die "copying the evidence failed" 1
+      vetdd_drop_judge_env_keys "$m" "$work/meta.json.tmp" || die "copying the evidence failed" 1
+      # Replaced only when a key was taken out. The copy keeps the evidence's folder modes: a
+      # read-only folder of the copy (this script's own) is made writable for the replacement only.
+      if cmp -s "$work/meta.json.tmp" "$m"; then rm -f "$work/meta.json.tmp"; continue; fi
+      d="$(dirname "$m")"
+      if [ -w "$d" ]; then
+        mv -f "$work/meta.json.tmp" "$m" || die "copying the evidence failed" 1
+      else
+        chmod u+w "$d" && mv -f "$work/meta.json.tmp" "$m" && chmod u-w "$d" || die "copying the evidence failed" 1
+      fi
     done < <(find "$1/evidence" -type f -name meta.json -print0)
   fi
   if [ -n "$transcript" ]; then

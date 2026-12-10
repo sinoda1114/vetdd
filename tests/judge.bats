@@ -1475,3 +1475,18 @@ SH
   [ "$(jq -r '.rationale' "$first")" = "first attempt" ] || { cat "$first"; false; }
   [ "$(jq -r '.rationale' "$second")" = "second attempt" ] || { cat "$second"; false; }
 }
+
+@test "r45: a project .codex/config.toml that is a FIFO (or a link to one) is refused without being opened, so judge.sh does not wait on it" {
+  local w="$BATS_TEST_TMPDIR/work" kind
+  for kind in fifo link; do
+    rm -rf "$w"; mkdir -p "$w/.codex" "$w/sub"
+    if [ "$kind" = fifo ]; then mkfifo "$w/.codex/config.toml"
+    else mkfifo "$w/pipe"; ln -s "$w/pipe" "$w/.codex/config.toml"; fi
+    cd "$w/sub"
+    run perl -e 'alarm 20; exec @ARGV' "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" \
+      --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
+    [ "$status" -eq 3 ] || { echo "$kind: $status $output"; false; }
+    [[ "$output" == *".codex/config.toml"*"not a regular file"* ]] || { echo "$output"; false; }
+    [ ! -e "$FAKE_ARGS" ]
+  done
+}

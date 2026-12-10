@@ -894,3 +894,20 @@ exec /bin/mv "$@"'
   [ "$(cat "$DEST/c1/evidence/s1/meta.json.tmp")" = "kept as it is" ] || { ls -la "$DEST/c1/evidence/s1"; false; }
   [ "$(jq -c '.runs[0].conditions.env_keys' "$DEST/c1/evidence/s1/meta.json")" = '["VETDD_ALPHA"]' ]
 }
+
+@test "r45: a read-only evidence folder is copied whether or not its meta.json names the judge's own settings; the copy keeps the folder read-only" {
+  [ "$(id -u)" -ne 0 ] || skip "root writes read-only folders"
+  local keys
+  for keys in '["VETDD_ALPHA"]' '["VETDD_ALPHA","VETDD_DEVIN_TIMEOUT"]'; do
+    rm -rf "$DEST"
+    chmod u+w "$SRC/.vetdd/evidence/s1"
+    printf '{"slice_id":"s1","runs":[{"conditions":{"env_keys":%s}}]}\n' "$keys" > "$SRC/.vetdd/evidence/s1/meta.json"
+    chmod a-w "$SRC/.vetdd/evidence/s1"
+    run san --src "$SRC" --label c1 --dest "$DEST"
+    chmod u+w "$SRC/.vetdd/evidence/s1"
+    [ "$status" -eq 0 ] || { chmod -R u+w "$DEST" 2>/dev/null; echo "$keys: $output"; false; }
+    [ "$(jq -c '.runs[0].conditions.env_keys' "$DEST/c1/evidence/s1/meta.json")" = '["VETDD_ALPHA"]' ] || { chmod -R u+w "$DEST"; false; }
+    [ ! -w "$DEST/c1/evidence/s1" ] || { chmod -R u+w "$DEST"; echo "the copy's folder became writable"; false; }
+    chmod -R u+w "$DEST"
+  done
+}

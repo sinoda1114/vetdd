@@ -1009,12 +1009,15 @@ $(d_cred_values "$d_cred")"
   # and the git root the judge logs go to ($root, judge.sh's) are denied to devin's reads too: a
   # candidate's text could name them. So are the caller's codex login (CODEX_HOME), config and data
   # folders, and the folder of devin's own login, wherever they are: outside HOME no other rule
-  # covers them (relative ones are taken from here, as judge.sh takes CODEX_HOME).
+  # covers them (relative ones are taken from here, as judge.sh takes CODEX_HOME). The two login
+  # files are named too: each is denied by its real path as well, so a login that is a link to a
+  # file outside those folders is not readable through the link.
   d_odir="$(dirname "$out")"
   d_rc=0
   vetdd_devin_sandbox_profile "$d_path" "$d_ctl/devin.sb" "$d_root" "$d_ws" "$d_root/prompt.txt" "$HOME" \
     "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR:-/tmp}" \
     "${CODEX_HOME:-$HOME/.codex}" "${XDG_CONFIG_HOME:-}" "${XDG_DATA_HOME:-}" "${d_cred%/*}" \
+    "$d_cred" "${CODEX_HOME:-$HOME/.codex}/auth.json" \
     "$cand" "${cand%/*}" "$(vetdd_git_isolated -C "${cand%/*}" rev-parse --show-toplevel 2>/dev/null)" \
     "$d_odir" "$(vetdd_git_isolated -C "$d_odir" rev-parse --show-toplevel 2>/dev/null)" "${root:-}" || d_rc=$?
   case "$d_rc" in
@@ -1210,9 +1213,10 @@ $(d_cred_values "$d_cred")"
   elif [ "$d_rc" -ne 1 ]; then
     die "the judge's final answer could not be checked against the login values (devin's credentials and codex's auth.json); nothing of it was written to $out or kept" 8
   fi
-  VETDD_JSON_KEYS="eval_id run_id rubric_version labels" VETDD_JSON_FIELDS="criteria verdicts winner confidence conditions_check disagreements" \
-    vetdd_last_json_object "$d_ctl/answer.txt" > "$work/reply.json" \
-    || { rm -f "$work/reply.json"; fallback_reason="no JSON object in devin's final answer (the last agent step of its export)"; return 1; }
+  # The answer is read only in the contract's form (the whole final answer is one JSON object):
+  # anything else is no answer, never searched for a verdict.
+  vetdd_last_json_object "$d_ctl/answer.txt" > "$work/reply.json" \
+    || { rm -f "$work/reply.json"; fallback_reason="no JSON object alone in devin's final answer (the last agent step of its export), as the output contract asks; no verdict is looked for in other text"; return 1; }
   # A match exits 8 rather than falling back, whatever the value (a non-secret one such as an e-mail
   # address included): a reply that quotes the login file shows the judge read it, as a candidate
   # steered it to; stopping is the safe side, and the key names a token sits under are not known.

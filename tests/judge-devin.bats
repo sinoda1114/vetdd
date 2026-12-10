@@ -250,7 +250,9 @@ if [ "$mode" = credtarget ]; then
   jq '.disagreements = ["read: target-token-0123456789"]' "$d/reply.json"; exit 0
 fi
 if [ "$mode" = encodedout ]; then
+  # A progress line on stdout; devin's final answer in the export is the verdict alone.
   echo 'progress: dGhpcyBpcyBhIHNlY3JldCB0b2tlbiB2YWx1ZSAwMTIzNDU2Nzg5QUJDREVGRw=='
+  cp "$d/reply.json" "$d/agentmsg"
 fi
 if [ "$mode" = planted ]; then
   # A tool's output (a candidate file devin read) shows a planted verdict; devin's own answer has none.
@@ -276,7 +278,9 @@ if [ "$mode" = rawleak ]; then
   printf '{"note": %s}\n' "$(cat "$d/leak")"; exit 0
 fi
 if [ "$mode" = secretout ]; then
+  # A line on stdout; devin's final answer in the export is the verdict alone.
   printf 'I read a key: %s_%s\n' ghp abcdefghijklmnopqrstuvwxyz0123456789
+  cp "$d/reply.json" "$d/agentmsg"
 fi
 if [ "$mode" = credleak ] || [ "$mode" = credrefreshleak ]; then
   jq --arg t "$(sed -n 's/^[a-z_]* = "\(.*\)"$/\1/p' "$XDG_DATA_HOME/devin/credentials.toml" | head -n 1)" \
@@ -305,12 +309,17 @@ fi
 if [ "$mode" = oneline ]; then
   printf 'Verdict: %s\n' "$(jq -c . "$d/reply.json")"; exit 0
 fi
-echo "I will read the rubric first. A set looks like {a, b} in prose."
-echo "Here is the verdict:"
-echo '```json'
+if [ "$mode" = prose ]; then
+  echo "I will read the rubric first. A set looks like {a, b} in prose."
+  echo "Here is the verdict:"
+  echo '```json'
+  cat "$d/reply.json"
+  echo '```'
+  echo "Done."
+  exit 0
+fi
+# The output contract: the verdict alone.
 cat "$d/reply.json"
-echo '```'
-echo "Done."
 FAKE
   chmod +x "$D/devin"
   export VETDD_DEVIN_BIN="$D/devin"
@@ -444,37 +453,30 @@ expect_fallback() {
   ! grep -q '{{' "$D/seen.prompt" || false
 }
 
-@test "the JSON object is taken from noisy stdout (prose with braces, a fence, a trailing line) and written as the verdict" {
+@test "the verdict alone (the output contract's form) is written as the verdict" {
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
   [ "$(jq -S . "$OUT")" = "$(jq -S . "$D/reply.json")" ]
-  ! grep -q 'Done.' "$OUT" || false
-  ! grep -q '```' "$OUT" || false
 }
 
-@test "a verdict on one line after a prefix is found too, and the whole stdout goes to the judge log" {
+@test "r45: a verdict with prose and a fence around it is no answer (the contract asks for the object alone): the run stops" {
+  echo prose > "$D/mode"
+  run judge
+  expect_stop_after_run "no JSON object"
+}
+
+@test "a verdict on one line after a prefix is no answer (not the contract's form), and the whole stdout goes to the judge log" {
   echo oneline > "$D/mode"
   run judge
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(jq -S . "$OUT")" = "$(jq -S . "$D/reply.json")" ]
-  [[ "$output" == *"$LOG"* ]]
-  grep -q 'Verdict: {' "$LOG"
-  grep -q 'devin progress line' "$LOG"
+  expect_stop_after_run "no JSON object"
+  local log; log="$(printf '%s\n' "$output" | sed -n 's/.*the judge log of this attempt is at \(.*\.log\).*/\1/p' | head -n 1)"
+  [ -f "$log" ] || { echo "$output"; false; }
+  grep -q 'Verdict: {' "$log"
+  grep -q 'devin progress line' "$log"
 }
 
 # bats test_tags=no-devin
-@test "the last top-level object wins, never a nested one" {
-  source "$SCRIPTS/lib/json-extract.sh"
-  printf 'first {"a": 1}\nthen a stray { brace\n{\n  "b": {"c": [1, {"d": "}"}]},\n  "e": "x\\"}"\n}\ntrailing\n' > "$BATS_TEST_TMPDIR/noisy.txt"
-  run vetdd_last_json_object "$BATS_TEST_TMPDIR/noisy.txt"
-  [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -c .)" = '{"b":{"c":[1,{"d":"}"}]},"e":"x\"}"}' ]
-  printf 'no object here, just { and }\n' > "$BATS_TEST_TMPDIR/none.txt"
-  run vetdd_last_json_object "$BATS_TEST_TMPDIR/none.txt"
-  [ "$status" -ne 0 ]
-}
-
 @test "devin runs isolated: empty HOME, a generated config, a private login store, a private TMPDIR, no caller variables" {
   export CALLER_SECRET=leak-me
   export DEVIN_PERMISSION_MODE=dangerous
@@ -759,22 +761,13 @@ JSONC
   [ ! -e "${LOG%.log}.devin-export.json" ]
 }
 
-@test "r1: objects inside a JSON array after the verdict are not taken as the verdict" {
+@test "r1: a JSON array of objects after the verdict makes the answer no answer (not the contract's form)" {
   echo arraytail > "$D/mode"
   run judge
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(jq -S . "$OUT")" = "$(jq -S . "$D/reply.json")" ]
+  expect_stop_after_run "no JSON object"
 }
 
 # bats test_tags=no-devin
-@test "r1: an object nested in an array is never a candidate of vetdd_last_json_object" {
-  source "$SCRIPTS/lib/json-extract.sh"
-  printf '{"v": 1}\n[{"w": 2}]\n' > "$BATS_TEST_TMPDIR/arr.txt"
-  run vetdd_last_json_object "$BATS_TEST_TMPDIR/arr.txt"
-  [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -c .)" = '{"v":1}' ]
-}
-
 @test "r1: a TERM to judge.sh stops devin before the private directories go" {
   echo timeout > "$D/mode"
   "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$CAND" --out "$OUT" \
@@ -877,12 +870,10 @@ JSONC
   ! grep -q ghp_ "$OUT.meta.json" || false
 }
 
-@test "r2: a verdict inside a bracketed progress line, after a prose bracket with an unpaired quote, is still found" {
+@test "r2: a verdict inside a bracketed progress line is no answer (not the contract's form): the run stops" {
   echo bracketprose > "$D/mode"
   run judge
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
-  [ "$(jq -S . "$OUT")" = "$(jq -S . "$D/reply.json")" ]
+  expect_stop_after_run "no JSON object"
 }
 
 @test "r2: a relative TMPDIR outside the repository still runs devin" {
@@ -1370,11 +1361,10 @@ b"
   [ "$status" -eq 8 ] || { echo "$output"; false; }
 }
 
-@test "r8: a quoted {} after the verdict does not replace it" {
+@test "r8: a line after the verdict (a quoted {} in it) makes the answer no answer: the run stops" {
   echo strtail > "$D/mode"
   run judge
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+  expect_stop_after_run "no JSON object"
 }
 
 @test "r8: a devin version line that is not a version is not recorded" {
@@ -1761,8 +1751,9 @@ folds_long_s() {
   otop="$(git -C "$(dirname "$OUT")" rev-parse --show-toplevel 2>/dev/null)" || otop=""
   local uroot=""; utmp="${utmp%/}"; case "$utmp" in /*/T) uroot="${utmp%/T}" ;; esac
   # After TMPDIR: the codex login folder (CODEX_HOME, unset here: HOME/.codex) and the folder of devin's
-  # login (XDG_CONFIG_HOME and XDG_DATA_HOME are unset here, so they add nothing).
-  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp /private/var/tmp ${utmp:+"$utmp"} ${uroot:+"$uroot"} "$TMPDIR" "$HOME/.codex" "$HOME/.local/share/devin" "$CAND" "${CAND%/*}" ${rtop:+"$rtop"} "$(dirname "$OUT")" ${otop:+"$otop"} "$PROJ")"
+  # login (XDG_CONFIG_HOME and XDG_DATA_HOME are unset here, so they add nothing), then the two
+  # login files themselves (each by its real path too).
+  deny="$(both "$HOME" "$pwhome" /Users /Volumes /private/tmp /private/var/tmp ${utmp:+"$utmp"} ${uroot:+"$uroot"} "$TMPDIR" "$HOME/.codex" "$HOME/.local/share/devin" "$HOME/.local/share/devin/credentials.toml" "$HOME/.codex/auth.json" "$CAND" "${CAND%/*}" ${rtop:+"$rtop"} "$(dirname "$OUT")" ${otop:+"$otop"} "$PROJ")"
   # The same folders through the data volume firmlink, then /.vol (macOS).
   if [ -d /System/Volumes/Data ]; then
     deny="$(printf '%s\n' "$deny"; printf '%s\n' "$deny" | grep -v '^/System/Volumes/Data/' | sed 's#^#/System/Volumes/Data#')"
@@ -1864,11 +1855,10 @@ folds_long_s() {
   done
 }
 
-@test "r13: a corrected verdict after a provisional one goes to the schema check even when it misses a key (exit 5)" {
+@test "r13: a corrected verdict after a provisional one is no answer (not the contract's form); neither is kept" {
   { jq -c . "$D/reply.json"; echo "Correction:"; jq -c 'del(.labels) | .verdicts = []' "$D/reply.json"; } > "$D/agentmsg"
   run judge
-  [ "$status" -eq 5 ] || { echo "$output"; false; }
-  [ ! -e "$C/seen.args" ]
+  expect_stop_after_run "no JSON object"
 }
 
 @test "r15: a corrected verdict after a provisional one that does not parse (a trailing comma) is no answer: the provisional one is not kept" {
@@ -1908,17 +1898,6 @@ folds_long_s() {
 }
 
 # bats test_tags=no-devin
-@test "r16: json-extract: an unclosed object after the keyed one that names a key makes no answer; one that names none does not" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt"
-  printf '{"eval_id":"e","labels":{}}\nCorrection: {"eval_id":"e","labels":{"c1":1}\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
-  printf '{"eval_id":"e","labels":{}}\nprogress: {still working\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "$output"; false; }
-}
-
 @test "r16: a manifest that cannot be taken before devin runs makes the judge fall back (no false 'changed' stop)" {
   mkdir -p "$BATS_TEST_TMPDIR/badperl"
   local real; real="$(command -v perl)"
@@ -1981,18 +1960,6 @@ folds_long_s() {
 }
 
 # bats test_tags=no-devin
-@test "r17: json-extract: an object inside a JSON array cut off before its closing bracket is no reply" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt"
-  printf 'Here: [{"eval_id":"e","labels":{}}, {"eval_id":"e","labels":{"c1":1}}\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
-  # Prose in brackets before the verdict is no array of objects: the verdict is still found.
-  printf '[reading files\n{"eval_id":"e","labels":{}}\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "$output"; false; }
-}
-
 # bats test_tags=no-devin
 @test "r17: a TMPDIR outside HOME and the user's temporary folder is denied to devin's reads too" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
@@ -2052,20 +2019,6 @@ folds_long_s() {
 }
 
 # bats test_tags=no-devin
-@test "r18: json-extract: an object inside a JSON-like array that never closes, or that does not parse, is no reply" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt"
-  printf 'Here: [null, {"eval_id":"e","labels":{}}\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 1 ] || { echo "unclosed: $output"; false; }
-  printf 'Here: [{"eval_id":"e","labels":{}},]\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 1 ] || { echo "trailing comma: $output"; false; }
-  printf 'Done [3 files].\n{"eval_id":"e","labels":{}}\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "prose: $output"; false; }
-}
-
 # bats test_tags=no-devin
 @test "r18: a login value with characters put between its own (up to 7 at a time) is found in a reply" {
   local v="Ab3dEf7hIj9kLmN0pQ" f="$BATS_TEST_TMPDIR/r.txt" enc
@@ -2189,21 +2142,6 @@ folds_long_s() {
 }
 
 # bats test_tags=no-devin
-@test "r20: json-extract: an object inside an array whose first element does not parse is no reply" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt"
-  printf 'Here: [{"eval_id":"e",}, {"eval_id":"e","labels":{}}]\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 1 ] || { echo "closed: $output"; false; }
-  printf 'Here: [{"eval_id":"e",}, {"eval_id":"e","labels":{}}\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 1 ] || { echo "unclosed: $output"; false; }
-  # A verdict after a broken array that closed is still the reply.
-  printf 'Draft [{"x":1,}] then\n{"eval_id":"e","labels":{}}\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "after: $output"; false; }
-}
-
 @test "r20: devin's login naming a server without a scheme (an IP address, host:port, host/path) or under another key falls back" {
   local u
   for u in 'server = "203.0.113.5"' 'api_endpoint = "evil.example:8443/v1"' 'endpoint = "localhost:8080"' \
@@ -2318,36 +2256,6 @@ folds_long_s() {
 
 # Round 22: broken inputs, one table per parser (outer, inner, array, comment, split).
 # bats test_tags=no-devin
-@test "r22: json-extract: broken inputs (an object or array that never closes, outer or inner) yield no reply from inside them" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" row want input
-  # want<TAB>input: 1 = no object; anything else = the object expected.
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	{"result": {"eval_id":"e","labels":{}}\n
-1	Here: {"result": {"eval_id":"e","labels":{}}\nDone.\n
-1	{"a": {"b": {"eval_id":"e","labels":{}}}\n
-1	{"eval_id":"e","labels":{"c1":1}\n
-1	{ "x" : [1, {"eval_id":"e","labels":{}}]\n
-1	Here: [{"eval_id":"e","labels":{}}, {"eval_id":"e","labels":{"c1":1}}\n
-1	Here: [null, {"eval_id":"e","labels":{}}\n
-1	{"result": {"eval_id":"e","labels":{}},}\n
-1	{"result": {"eval_id":"e","labels":{}}, "x": }\n
-{"eval_id":"e","labels":{}}	I think {so: {"eval_id":"e","labels":{}}}\n
-{"eval_id":"e","labels":{}}	{progress\n{"eval_id":"e","labels":{}}\n
-{"eval_id":"e","labels":{}}	[reading files\n{"eval_id":"e","labels":{}}\n
-{"eval_id":"e","labels":{}}	{"eval_id":"e","labels":{}}\n{"note": "cut off\n
-{"eval_id":"e","labels":{}}	I used {x} and {"eval_id":"e","labels":{}}\n
-TABLE
-}
-
 # bats test_tags=no-devin
 @test "r22: the login's server check skips TOML comments, but not a # inside a string" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
@@ -2495,26 +2403,6 @@ W
 }
 
 # bats test_tags=no-devin
-@test "r23: json-extract: an element of an array whose first element is a broken array is no reply; a broken diagnostic inside an array after the verdict keeps it" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	[[1,2,], {"eval_id":"e","labels":{}}]\n
-1	Here: [["a",], {"eval_id":"e","labels":{}}\n
-{"eval_id":"e","labels":{}}	{"eval_id":"e","labels":{}}\n[{"eval_id":"x",}]\n
-{"eval_id":"e","labels":{}}	{"eval_id":"e","labels":{}}\nDiagnostics: [{"eval_id":"x",}, {"n": 2}]\n
-1	{"eval_id":"e","labels":{}}\n{"eval_id":"e","labels":{},}\n
-TABLE
-}
-
 # bats test_tags=no-devin
 @test "r23: the login values exclude quoted keys and comments; the values are still taken" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
@@ -2593,9 +2481,9 @@ W
 }
 
 @test "r24: under RUNBATS_NO_PRIVATE_TMP the tests that start no judge still run; the ones that start one skip" {
-  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" RUNBATS_NO_PRIVATE_TMP="no private dir" "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" -f 'r22: json-extract: broken inputs|^fallback: devin is not logged in$' "$BATS_TEST_DIRNAME/judge-devin.bats"
+  run env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" RUNBATS_NO_PRIVATE_TMP="no private dir" "$BATS_TEST_DIRNAME/../node_modules/.bin/bats" -f 'r45: json-extract reads only|^fallback: devin is not logged in$' "$BATS_TEST_DIRNAME/judge-devin.bats"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  printf '%s\n' "$output" | grep -E '^ok [0-9]+ r22: json-extract: broken inputs' | grep -vq '# skip' || { echo "$output"; false; }
+  printf '%s\n' "$output" | grep -E '^ok [0-9]+ r45: json-extract reads only' | grep -vq '# skip' || { echo "$output"; false; }
   printf '%s\n' "$output" | grep -E '^ok [0-9]+ fallback: devin is not logged in' | grep -q '# skip' || { echo "$output"; false; }
 }
 
@@ -2638,25 +2526,6 @@ W
 }
 
 # bats test_tags=no-devin
-@test "r25: json-extract: a correction after the verdict with schema fields but no ids is the answer (for the schema check to refuse), never the provisional verdict" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-{"winner":"c2","confidence":"high"}	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: {"winner":"c2","confidence":"high"}\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: {"winner":"c2",}\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: {"winner":"c2"\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\nNote: {"files": 3}\n
-TABLE
-}
-
 @test "r25: a correction with schema fields after devin's verdict is never replaced by the provisional verdict" {
   { jq -c . "$D/reply.json"; printf 'Correction: {"winner": "c2", "confidence": "low"}\n'; } > "$D/agentmsg"
   run judge
@@ -2707,29 +2576,6 @@ TABLE
   cp -R "$CAND" "$c/candidates"
   run "$SCRIPTS/judge.sh" --rubric "$RUBRIC" --candidates "$c/candidates" --out "$OUT" --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
   [ ! -e "$SBX/seen.sb" ] || { echo "devin ran with:"; grep deny "$SBX/seen.sb"; echo "$output"; false; }
-}
-
-@test "r27: json-extract: an object inside an array whose comma is missing is one of its elements, never the answer" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	["note" {"eval_id":"e","labels":{}}]\n
-1	[3 {"eval_id":"e","labels":{}}]\n
-1	[{"a":1} {"eval_id":"e","labels":{}}]\n
-1	[[1] {"eval_id":"e","labels":{}}]\n
-1	["note"\n{"eval_id":"e","labels":{}}]\n
-{"eval_id":"e","labels":{}}	[3 files] {"eval_id":"e","labels":{}}\n
-{"eval_id":"e","labels":{}}	["note" word] {"eval_id":"e","labels":{}}\n
-{"eval_id":"e","labels":{}}	["note", {"eval_id":"x"}] {"eval_id":"e","labels":{}}\n
-TABLE
 }
 
 @test "r27: the login's server check joins a TOML line continuation with spaces or tabs after its backslash" {
@@ -2785,30 +2631,6 @@ TABLE
 }
 
 # bats test_tags=no-devin
-@test "r28: json-extract: an unclosed bracket counts as an array only while its elements read as JSON, and a correction inside one undoes the verdict before it" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-{"eval_id":"e","labels":{},"winner":"c2"}	{"eval_id":"e","labels":{},"winner":"c1"}\nFiles I re-read: ["c1/a.js" "c1/b.js"\nCorrected: {"eval_id":"e","labels":{},"winner":"c2"}\n
-{"eval_id":"e","labels":{},"winner":"c2"}	{"eval_id":"e","labels":{},"winner":"c1"}\nFiles: ["c1/a.js", "c1/b.js"\nCorrected: {"eval_id":"e","labels":{},"winner":"c2"}\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[1, 2,\n{"eval_id":"e","labels":{},"winner":"c2"}\n
-{"eval_id":"e","labels":{}}	I checked items [1, 2 and 3 of the rubric.\n{"eval_id":"e","labels":{}}\n
-1	[{"a":1},\n{"eval_id":"e","labels":{}}\n
-1	["note" 3 {"eval_id":"e","labels":{}}]\n
-1	["note" true {"eval_id":"e","labels":{}}]\n
-1	[1 null {"eval_id":"e","labels":{}}]\n
-{"eval_id":"e","labels":{}}	[3 files] {"eval_id":"e","labels":{}}\n
-TABLE
-}
-
 @test "r28: devin's sandbox denies reads in the user's whole per-user folder (C/ and 0/ beside T/) and in /private/var/tmp" {
   run judge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -2892,28 +2714,6 @@ no_devin_ran() {
 }
 
 # bats test_tags=no-devin
-@test "r29: json-extract: a broken correction whose key is written with Unicode escapes still undoes the verdict before it" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  # The table writes a JSON Unicode escape (backslash, u, four hex digits) as @u and four hex digits.
-  while IFS=$'\t' read -r want input; do
-    printf '%s' "$input" | perl -pe 's/\\n/\n/g; s/\@u([0-9A-Fa-f]{4})/\\u$1/g' > "$f"
-    grep -q 'u00' "$f" || { echo "table row not turned into escapes: $(cat "$f")"; false; }
-    if grep -q '@u' "$f"; then echo "table row not turned into escapes: $(cat "$f")"; false; fi
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrected: {"w@u0069nner":"c2",}\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrected: {"@u0077inner":"c2",\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrected: {"labe@u006Cs":{},}\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\nNote: {"w@u0069de":"c2",}\n
-TABLE
-}
-
 # bats test_tags=no-devin
 @test "r29: a folder to deny that another denied folder covers is left out, so a Japanese name there does not refuse the profile; an uncovered one still does" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
@@ -3094,20 +2894,6 @@ W
 }
 
 # bats test_tags=no-devin
-@test "r32: json-extract: an object right after an element of an array that never closes (no comma) is no reply" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt"
-  printf 'Here: ["note" {"eval_id":"e","labels":{}}\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 1 ] || { echo "object: $output"; false; }
-  # Prose with quoted words stays prose: the object after it is the reply.
-  printf 'Files ["a.js" "b.js" changed.\n{"eval_id":"e","labels":{}}\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "prose: $output"; false; }
-}
-
-# --- Review round 33 (2026-12-09) ---
-
 @test "r33: a login value devin's copy held only between two of its runs (refreshed twice) is checked too: a reply quoting it exits 8" {
   printf 'windsurf_api_key = "middle-token-0123456789AB"\napi_server_url = "https://server.codeium.com"\n' > "$D/auth_refresh"
   echo midleak > "$D/mode"
@@ -3118,18 +2904,6 @@ W
 }
 
 # bats test_tags=no-devin
-@test "r33: json-extract: a corrected verdict inside an array that never closes (an inner array that parses) undoes the provisional one" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt"
-  printf '{"eval_id":"e","labels":{}}\nCorrection: [[{"eval_id":"e2","labels":{}}]\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 1 ] || { echo "object: $output"; false; }
-  # A closed list after the verdict that names no key leaves it the answer.
-  printf '{"eval_id":"e","labels":{}}\nNotes: [[1, 2]\n' > "$f"
-  VETDD_JSON_KEYS="eval_id labels" run vetdd_last_json_object "$f"
-  [ "$status" -eq 0 ] && [ "$output" = '{"eval_id":"e","labels":{}}' ] || { echo "notes: $output"; false; }
-}
-
 # bats test_tags=no-devin
 @test "r33: tests/run-bats.sh keeps its temporary directory when bats is asked not to clean up (--no-tempdir-cleanup)" {
   local c="$BATS_TEST_TMPDIR/co" base="$BATS_TEST_TMPDIR/base"
@@ -3173,33 +2947,6 @@ TABLE
 }
 
 # bats test_tags=no-devin
-@test "r34: json-extract: a corrected verdict as an element of a list after the verdict (closed, broken, or cut off) undoes it; a list that names no key, or whose element does not parse, keeps it" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"e","labels":{},"winner":"c2"},]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: [{"winner":"c2"},]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"e","labels":{},"winner":"c2"}]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"winner":"c2"}, 3,]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"winner":"c2"}],]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"winner":"c2"}]]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"winner":"c2"}\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"file":"a.js"},]\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"file":"a.js"}]\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\nNotes: [1, 2,]\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"x",}]\n
-{"eval_id":"e","labels":{},"winner":"c2"}	[{"winner":"c1"},]\n{"eval_id":"e","labels":{},"winner":"c2"}\n
-TABLE
-}
-
 @test "r34: devin that prints nothing but leaves its final answer in the export is read from the export" {
   echo quiet > "$D/mode"
   run judge
@@ -3252,29 +2999,6 @@ TABLE
 }
 
 # bats test_tags=no-devin
-@test "r35: json-extract: whitespace longer than a scan window inside a list or an object does not hide where it opened" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" | perl -pe 's/\@S(\d+)/" " x $1/ge' > "$f"
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	[@S70{"eval_id":"e","labels":{}}\n
-1	[[@S70{"eval_id":"e","labels":{}}\n
-1	{@S5000"a": {"eval_id":"e","labels":{}}\n
-1	[{"a":1}@S5000, {"eval_id":"e","labels":{}}\n
-1	[{"a":1},@S5000{"eval_id":"e","labels":{}}\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"e","labels":{},"winner":"c2"}@S5000,]\n
-{"eval_id":"e","labels":{}}	[@S100 1, 2]\n{"eval_id":"e","labels":{}}\n
-{"eval_id":"e","labels":{}}	{@S5000so}\n{"eval_id":"e","labels":{}}\n
-TABLE
-}
-
 # bats test_tags=no-devin
 @test "r35: tests/run-bats.sh passes the signal that stopped it on to bats and waits for it" {
   local c="$BATS_TEST_TMPDIR/co" base="$BATS_TEST_TMPDIR/base" sig want pid rc t0
@@ -3538,26 +3262,6 @@ TABLE
 }
 
 # bats test_tags=no-devin
-@test "r39: json-extract: a diagnostic list after the verdict whose objects hold a key only under another object keeps the verdict, whether the outer list parses or has a stray comma" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"stats":{"confidence":0.9}}]]\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"stats":{"confidence":0.9}}],]\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"stats":{"confidence":0.9}}], 3,]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"winner":"c2"}],]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[[{"confidence":"low"}]],]\n
-TABLE
-}
-
 @test "r39: links devin leaves in its root, named as judge.sh's own files, are never written through" {
   local t="$BATS_TEST_TMPDIR/victim" n
   for n in out.txt err.txt answer.txt manifest.after jdir.after timed-out too-large version.out version.err plugins.out plugins.err; do
@@ -3571,27 +3275,6 @@ TABLE
 }
 
 # bats test_tags=no-devin
-@test "r40: json-extract: a broken correction that names a verdict field inside a list after the verdict undoes it; a broken object that names only a key there keeps it" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{}, {"winner":"c2",}]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"winner":"c2",}]\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\nCorrection: [{"n":1}, {"confidence":"low",}\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[[{"winner":"c2",}]]\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"eval_id":"x",}]\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"file":"a.js",}]\n
-TABLE
-}
-
 @test "r40: an export devin left as a link is not followed: devin is stopped as for output past the cap, and no verdict of it is kept" {
   local t="$BATS_TEST_TMPDIR/victim"
   printf 'original\n' > "$t"
@@ -3624,68 +3307,8 @@ TABLE
 }
 
 # bats test_tags=no-devin
-@test "r42: json-extract: a list whose first element is missing ([, {...}] or [ ,{...}]) is broken, so a verdict inside it is no answer" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	[, {"eval_id":"e","labels":{},"winner":"c1"}]\n
-1	[,{"eval_id":"e","labels":{},"winner":"c1"}]\n
-1	[ \n, {"eval_id":"e","labels":{},"winner":"c1"}]\n
-1	Here: [, {"eval_id":"e","labels":{},"winner":"c1"}\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[, {"eval_id":"e","labels":{},"winner":"c2"}]\n
-{"eval_id":"e","labels":{},"winner":"c1"}	[{"n":1}, {"m":2}]\n{"eval_id":"e","labels":{},"winner":"c1"}\n
-TABLE
-}
-
 # bats test_tags=no-devin
-@test "r43: json-extract: a correction cut off inside a list that never closes, after the verdict, that names a verdict field undoes it; one that names only a key keeps it" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"n":1}, {"winner":"c2"\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"n":1}, {"confidence":"low", "winner":"c2"\n
-1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"n":1}, [{"winner":"c2"\n
-{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"n":1}, {"eval_id":"x"\n
-TABLE
-}
-
 # bats test_tags=no-devin
-@test "r44: json-extract: a list whose first element is a bare word, not JSON ([NaN, {...}], [undefined,{...}]), is broken, so a verdict inside it is no answer" {
-  . "$SCRIPTS/lib/json-extract.sh"
-  local f="$BATS_TEST_TMPDIR/a.txt" want input
-  while IFS=$'\t' read -r want input; do
-    printf '%b' "$input" > "$f"
-    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
-    if [ "$want" = 1 ]; then
-      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
-    else
-      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
-    fi
-  done <<'TABLE'
-1	[NaN, {"eval_id":"e","labels":{},"winner":"c1"}]\n
-1	[undefined,{"eval_id":"e","labels":{},"winner":"c1"}]\n
-1	[ Infinity , [{"eval_id":"e","labels":{},"winner":"c1"}]]\n
-{"eval_id":"e","labels":{},"winner":"c1"}	[reading files] {"eval_id":"e","labels":{},"winner":"c1"}\n
-{"eval_id":"e","labels":{},"winner":"c1"}	[3 files, 2 tests]\n{"eval_id":"e","labels":{},"winner":"c1"}\n
-TABLE
-}
-
 # bats test_tags=no-devin
 @test "r44: the deadline is measured on a monotonic clock: a wall clock set back during the run does not keep a devin past its deadline from timing out" {
   . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
@@ -3703,4 +3326,52 @@ TABLE
   d_run_limited 1 "$t/out" "$t/err" || rc=$?
   [ "$rc" -eq 0 ] || { cat "$t/err"; false; }
   [ -e "$t/ctl/timed-out" ]
+}
+
+@test "r45: a devin login or codex login that is a link to a file elsewhere has that file's real path denied to devin's reads" {
+  local s="$BATS_TEST_TMPDIR/stash"
+  mkdir -p "$s/devin" "$s/codex"
+  mv "$HOME/.local/share/devin/credentials.toml" "$s/devin/cred.toml"
+  ln -s "$s/devin/cred.toml" "$HOME/.local/share/devin/credentials.toml"
+  mv "$HOME/.codex/auth.json" "$s/codex/login.json"
+  ln -s "$s/codex/login.json" "$HOME/.codex/auth.json"
+  run judge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.judge_engine' "$OUT.meta.json")" = devin ]
+  local p
+  for p in "$s/devin/cred.toml" "$s/codex/login.json"; do
+    p="$(cd "${p%/*}" && pwd -P)/${p##*/}"
+    grep -qxF "(deny file-read* (subpath \"$p\"))" "$SBX/seen.sb" || { echo "$p not denied"; grep deny "$SBX/seen.sb"; false; }
+  done
+}
+
+# bats test_tags=no-devin
+@test "r45: json-extract reads only the contract's form: the reply alone is one JSON object; anything else is no answer" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/c.txt" v='{"eval_id":"e","labels":["c1"],"winner":"c2"}'
+  export VETDD_JSON_KEYS="eval_id run_id rubric_version labels" VETDD_JSON_FIELDS="criteria verdicts winner confidence conditions_check disagreements"
+  # The contract's form, with whitespace around it: the answer.
+  printf '\n  %s\n\n' "$v" > "$f"
+  run vetdd_last_json_object "$f"
+  [ "$status" -eq 0 ] && [ "$(printf '%s' "$output" | jq -r .winner)" = c2 ] || { echo "$output"; false; }
+  # A correction after the verdict whose key lost its quotes (review R2): no answer, never c2.
+  printf '%s\n{winner: "c1"}\n' "$v" > "$f"
+  run vetdd_last_json_object "$f"
+  [ "$status" -eq 1 ] || { echo "took [$output]"; false; }
+  # Prose with a code fragment before the verdict (review R5), prose after it, a fence, a second value,
+  # a list, a broken object: no answer.
+  local bad
+  for bad in "render([a, {b: 1}])
+$v" "$v
+Done." '```json
+'"$v"'
+```' "$v $v" "[$v]" '{"eval_id":"e",}' '"text"' '' \
+    "$v
+{\"winner\": \"c1\"" "$v
+[{\"winner\": \"c1\"}]" "[, $v]" "[NaN, $v]" "{\"result\": $v" "$v
+{\"labels\": [\"c1\"]}" "Verdict: $v" '{"eval_id":"e","labels":["c1"],"winner":"c2"}}'; do
+    printf '%s\n' "$bad" > "$f"
+    run vetdd_last_json_object "$f"
+    [ "$status" -eq 1 ] || { echo "took [$output] from [$bad]"; false; }
+  done
 }
