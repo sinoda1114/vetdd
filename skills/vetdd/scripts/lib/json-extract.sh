@@ -23,7 +23,8 @@
 # invalid nested brackets make every start scan to the end) cannot make it run for long: past 20
 # million bytes walked, 8 MiB decoded, or 500 brackets that never close, it gives up and returns 1
 # (no object: the judge falls back), never an object found before the end. A "[" with a comma right
-# after it ([, {...}], a list missing its first element) also returns 1: the reply is broken.
+# after it ([, {...}], a list missing its first element), or with a bare word that is not JSON, a comma,
+# and an object or a list after it ([NaN, {...}]), also returns 1: the reply is broken.
 vetdd_last_json_object() {
   perl -MJSON::PP -e '
     my $max = 1 << 20; my $s = "";
@@ -173,6 +174,16 @@ vetdd_last_json_object() {
       # A "[" with a comma right after it (whitespace between aside) is a list whose first element is
       # missing ([, {...}]): the reply is broken, so it has no answer, never an object inside it.
       exit 1 if $c eq "[" && substr($s, $ws->($i + 1), 1) eq ",";
+      # The same for a "[" whose first element is a bare word that is not JSON (NaN, undefined), then a
+      # comma and an object or a list ([NaN, {...}]): a broken list, never prose with a verdict in it.
+      if ($c eq "[") {
+        pos($s) = $i + 1;
+        if ($s =~ /\G\s*([^\s,\[\]{}"]+)\s*,\s*[\[{]/g) {
+          $walked += pos($s) - $i; exit 1 if $walked > 20_000_000;
+          my $w = $1;
+          exit 1 unless eval { JSON::PP->new->allow_nonref->decode($w); 1 };
+        }
+      }
       my ($d, $ins, $esc, $j) = (0, 0, 0, -1);
       for (my $k = $i; $k < $n; $k++) {
         exit 1 if ++$walked > 20_000_000;

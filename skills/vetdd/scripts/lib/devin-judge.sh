@@ -327,6 +327,12 @@ d_work_restore() {
 # devin that ignores TERM is stopped too. Whatever is left of the group is killed when devin returns.
 # Returns devin's exit code. Both background jobs close fd 3, which bats watches. Errors are appended
 # to <stderr file>.
+# d_mono_ms: a monotonic clock in milliseconds (perl's Time::HiRes), which neither a wall clock set
+# back or forward nor whole-second rounding moves; nothing when it cannot be read.
+d_mono_ms() {
+  "$d_perl" -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%d\n", clock_gettime(CLOCK_MONOTONIC) * 1000' 2>/dev/null
+}
+
 d_run_limited() {
   d_limit="$1"; d_o="$2"; d_e="$3"; shift 3
   # The values devin's copy holds as this run starts, kept in memory: a value a run refreshed away
@@ -334,7 +340,9 @@ d_run_limited() {
   d_cred_seen="$d_cred_seen
 $(d_cred_values "$d_root/data/devin/credentials.toml")"
   rm -f "$d_ctl/timed-out" "$d_ctl/too-large"
-  d_t0=$SECONDS
+  # The deadline is on the monotonic clock (d_mono_ms), for the watchdog and the check after devin
+  # returns alike. A clock that cannot be read counts as past the deadline.
+  d_t0="$(d_mono_ms)"
   # Under sandbox-exec with devin's profile: devin may start no program but itself (hooks, MCP servers,
   # and plugins all run as other programs).
   ( cd "${d_cwd:-$d_ws}" && clear_devin_env && exec "$d_perl" -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127' \
@@ -346,9 +354,10 @@ $(d_cred_values "$d_root/data/devin/credentials.toml")"
   # the size of devin's stdout, stderr, and export: past $d_run_cap bytes it leaves
   # $d_ctl/too-large and stops devin as for a timeout, so devin cannot fill the disk through them.
   ( trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
-    d_end=$((SECONDS + d_limit))
+    d_end=$((${d_t0:-0} + d_limit * 1000))
     while kill -0 "$d_pid" 2>/dev/null; do
-      [ "$SECONDS" -lt "$d_end" ] || { : > "$d_ctl/timed-out"; break; }
+      d_now="$(d_mono_ms)"
+      [ -n "$d_t0" ] && [ -n "$d_now" ] && [ "$d_now" -lt "$d_end" ] || { : > "$d_ctl/timed-out"; break; }
       d_over_cap "$d_o" "$d_e" "$d_root/export.json" && { : > "$d_ctl/too-large"; break; }
       sleep 0.5 & d_s=$!; wait "$d_s"
     done
@@ -359,6 +368,9 @@ $(d_cred_values "$d_root/data/devin/credentials.toml")"
     > /dev/null 2>&1 3>&- &
   d_wpid=$!
   wait "$d_pid"; d_rc=$?
+  # How long devin ran, taken as it returns (before the cleanup below); unknown counts as past it.
+  d_now="$(d_mono_ms)"
+  if [ -n "$d_t0" ] && [ -n "$d_now" ]; then d_el=$((d_now - d_t0)); else d_el=$((d_limit * 1000)); fi
   d_pid=""
   vetdd_devin_stop
   d_pgid=""
@@ -366,7 +378,7 @@ $(d_cred_values "$d_root/data/devin/credentials.toml")"
   # answers kill -0); it is stopped now. A devin that exited 0 before its deadline did finish in time;
   # one that returned at or after it (it got TERM and its handler exits 0, or it exited between two
   # of the watchdog's looks) did not, and is marked here whether or not the watchdog did.
-  if [ $((SECONDS - d_t0)) -ge "$d_limit" ]; then : > "$d_ctl/timed-out"
+  if [ "$d_el" -ge $((d_limit * 1000)) ]; then : > "$d_ctl/timed-out"
   elif [ "$d_rc" -eq 0 ]; then rm -f "$d_ctl/timed-out"; fi
   # The watchdog looks every half second: output written past the cap between its looks, by a devin
   # that then exited, is caught here.

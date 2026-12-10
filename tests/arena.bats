@@ -506,3 +506,12 @@ sneak() {
   [[ "$output" != *"next:"* ]] || { echo "$output"; false; }
   [ ! -e "$OUT" ] || { echo "built"; false; }
 }
+
+@test "r44: VETDD_JUDGE_FALLBACK=none set when the arena layout is built is carried into the printed judge.sh command" {
+  lane ar-a1b2c3 42
+  lane ar-d4e5f6 42
+  run env VETDD_JUDGE_PROVIDERS=cognition,openai VETDD_JUDGE_FALLBACK=none "$SCRIPTS/arena-layout.sh" --out "$OUT" --base "$BASE" ar-a1b2c3 ar-d4e5f6
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local cmd; cmd="$(printf '%s\n' "$output" | sed -n 's/^next: //p')"
+  [[ "$cmd" == "VETDD_JUDGE_PROVIDERS=cognition,openai VETDD_JUDGE_FALLBACK=none "*"/judge.sh "* ]] || { echo "got [$cmd]"; false; }
+}

@@ -1257,3 +1257,15 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   local m="$OUT/c1/evidence/s2/meta.json"
   [ "$(jq -c '[.runs[].conditions.env_keys] | unique' "$m")" = '[["VETDD_ALPHA","VETDD_JUDGE_FALLBACK","VETDD_JUDGE_PROVIDERS"]]' ] || { jq -c '.runs[].conditions' "$m"; false; }
 }
+
+@test "r44: VETDD_JUDGE_FALLBACK=none set when the layout is built is carried into the printed judge.sh command; unset, nothing is added" {
+  run env VETDD_JUDGE_PROVIDERS=cognition,openai VETDD_JUDGE_FALLBACK=none "$SCRIPTS/judge-layout.sh" --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s1
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local cmd; cmd="$(printf '%s\n' "$output" | sed -n 's/^next: //p')"
+  [[ "$cmd" == "VETDD_JUDGE_PROVIDERS=cognition,openai VETDD_JUDGE_FALLBACK=none "*"/judge.sh "* ]] || { echo "got [$cmd]"; false; }
+  rm -rf "$OUT"
+  run env -u VETDD_JUDGE_FALLBACK VETDD_JUDGE_PROVIDERS=cognition,openai "$SCRIPTS/judge-layout.sh" --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s1
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmd="$(printf '%s\n' "$output" | sed -n 's/^next: //p')"
+  [[ "$cmd" != *VETDD_JUDGE_FALLBACK* ]] || { echo "got [$cmd]"; false; }
+}

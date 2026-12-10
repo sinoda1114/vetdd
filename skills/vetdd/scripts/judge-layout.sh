@@ -608,8 +608,11 @@ fi
 
 printf 'judge-layout.sh: built %s\n' "$out"
 # providers_now is one of cognition, openai, cognition,openai (checked above): no quoting is needed.
-printf 'next: VETDD_JUDGE_PROVIDERS=%s %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> --run-id <id> --rubric-version <n>' \
-  "$providers_now" "$here/judge.sh" "${here%/scripts}/references/final-judge-rubric.md" "$out"
+# VETDD_JUDGE_FALLBACK=none set now (Devin only, a Devin failure stops the run) is carried too, so the
+# command run later in another shell does not fall back to codex; other values are left to judge.sh.
+fallback_now=""; [ "${VETDD_JUDGE_FALLBACK:-}" != none ] || fallback_now=" VETDD_JUDGE_FALLBACK=none"
+printf 'next: VETDD_JUDGE_PROVIDERS=%s%s %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> --run-id <id> --rubric-version <n>' \
+  "$providers_now" "$fallback_now" "$here/judge.sh" "${here%/scripts}/references/final-judge-rubric.md" "$out"
 for a in ${allow_out[@]+"${allow_out[@]}"}; do printf ' --allow-secrets %q' "$a"; done
 for a in ${awords_out[@]+"${awords_out[@]}"}; do printf ' --allow-words %q' "$a"; done
 printf '\n'

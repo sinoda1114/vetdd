@@ -195,8 +195,11 @@ if [ ${#green[@]} -eq 1 ]; then
 fi
 printf 'arena-layout.sh: built %s (%d of %d lanes green; the label-to-lane map is variants.json)\n' "$(p "$out/candidates")" "${#green[@]}" "${#lanes[@]}"
 # providers_now is one of cognition, openai, cognition,openai (checked above): no quoting is needed.
-printf 'next: VETDD_JUDGE_PROVIDERS=%s %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> --run-id <id> --rubric-version 1' \
-  "$providers_now" "$here/judge.sh" "${here%/scripts}/references/arena-rubric.md" "$out/candidates"
+# VETDD_JUDGE_FALLBACK=none set now (Devin only, a Devin failure stops the run) is carried too, so the
+# command run later in another shell does not fall back to codex; other values are left to judge.sh.
+fallback_now=""; [ "${VETDD_JUDGE_FALLBACK:-}" != none ] || fallback_now=" VETDD_JUDGE_FALLBACK=none"
+printf 'next: VETDD_JUDGE_PROVIDERS=%s%s %q --rubric %q --candidates %q --out <judge.json> --eval-id <id> --run-id <id> --rubric-version 1' \
+  "$providers_now" "$fallback_now" "$here/judge.sh" "${here%/scripts}/references/arena-rubric.md" "$out/candidates"
 for a in ${allow[@]+"${allow[@]}"}; do printf ' --allow-secrets %q' "$a"; done
 for a in ${awords[@]+"${awords[@]}"}; do printf ' --allow-words %q' "$a"; done
 printf '\n'

@@ -3664,3 +3664,43 @@ TABLE
 {"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"n":1}, {"eval_id":"x"\n
 TABLE
 }
+
+# bats test_tags=no-devin
+@test "r44: json-extract: a list whose first element is a bare word, not JSON ([NaN, {...}], [undefined,{...}]), is broken, so a verdict inside it is no answer" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	[NaN, {"eval_id":"e","labels":{},"winner":"c1"}]\n
+1	[undefined,{"eval_id":"e","labels":{},"winner":"c1"}]\n
+1	[ Infinity , [{"eval_id":"e","labels":{},"winner":"c1"}]]\n
+{"eval_id":"e","labels":{},"winner":"c1"}	[reading files] {"eval_id":"e","labels":{},"winner":"c1"}\n
+{"eval_id":"e","labels":{},"winner":"c1"}	[3 files, 2 tests]\n{"eval_id":"e","labels":{},"winner":"c1"}\n
+TABLE
+}
+
+# bats test_tags=no-devin
+@test "r44: the deadline is measured on a monotonic clock: a wall clock set back during the run does not keep a devin past its deadline from timing out" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/r44"
+  mkdir -p "$t/ctl" "$t/root/data/devin" "$t/cwd"
+  printf '#!/bin/sh\nshift 2\nexec "$@"\n' > "$t/sbx"
+  printf '#!/bin/sh\nsleep 2\nexit 0\n' > "$t/devin"
+  chmod +x "$t/sbx" "$t/devin"
+  # The watchdog looks late, and the shell's clock (SECONDS) goes back whenever a wait returns.
+  sleep() { if [ "$1" = 0.5 ]; then command sleep 10; else command sleep "$@"; fi; }
+  wait() { builtin wait "$@"; local r=$?; SECONDS=0; return "$r"; }
+  d_root="$t/root"; d_ctl="$t/ctl"; d_cwd="$t/cwd"; d_perl="$(command -v perl)"; d_sbx="$t/sbx"
+  d_path="$t/devin"; d_cred_seen=""; d_run_cap=1000000
+  local rc=0
+  d_run_limited 1 "$t/out" "$t/err" || rc=$?
+  [ "$rc" -eq 0 ] || { cat "$t/err"; false; }
+  [ -e "$t/ctl/timed-out" ]
+}
