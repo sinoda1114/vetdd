@@ -3644,3 +3644,23 @@ TABLE
 {"eval_id":"e","labels":{},"winner":"c1"}	[{"n":1}, {"m":2}]\n{"eval_id":"e","labels":{},"winner":"c1"}\n
 TABLE
 }
+
+# bats test_tags=no-devin
+@test "r43: json-extract: a correction cut off inside a list that never closes, after the verdict, that names a verdict field undoes it; one that names only a key keeps it" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"n":1}, {"winner":"c2"\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"n":1}, {"confidence":"low", "winner":"c2"\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"n":1}, [{"winner":"c2"\n
+{"eval_id":"e","labels":{},"winner":"c1"}	{"eval_id":"e","labels":{},"winner":"c1"}\n[{"n":1}, {"eval_id":"x"\n
+TABLE
+}

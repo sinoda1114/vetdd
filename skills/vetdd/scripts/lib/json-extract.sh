@@ -198,6 +198,14 @@ vetdd_last_json_object() {
           my $rest = substr($s, $i); $walked += length $rest; exit 1 if $walked > 20_000_000;
           $badlate = 1 if $nameskey->($rest);
         }
+        # The same inside a list or object that never closes, after the keyed object (a correction
+        # cut off as an element of a cut-off list): one that names a field (winner, confidence) is no
+        # answer; one that names only a key (eval_id in a diagnostic) keeps the verdict, as for a
+        # broken element that closes.
+        elsif ($c eq "{" && defined $keyed && @fields && ($i > $inarr || $i > $inobj)) {
+          my $rest = substr($s, $i); $walked += length $rest; exit 1 if $walked > 20_000_000;
+          $badlate = 1 if $nameskey->($rest, @fields);
+        }
         # A JSON-like array that never closes was cut off: nothing after it is a candidate.
         $inarr = $i if $c eq "[" && $inarr > $n && $jsonlike->($i, 0);
         $inobj = $i if $c eq "{" && $inobj > $n && $objlike->($i);
