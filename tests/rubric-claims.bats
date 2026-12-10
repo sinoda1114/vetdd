@@ -9,27 +9,14 @@ load test_helper
 
 REF="$BATS_TEST_DIRNAME/../skills/vetdd/references"
 FINAL="$REF/final-judge-rubric.md"
-IBD="$BATS_TEST_DIRNAME/../evals/implement-business-days/rubric.md"
-CAL="$BATS_TEST_DIRNAME/../evals/rubric-calibration/rubric.md"
 REPLY="$REF/reply-format.md"
-EVAL="$BATS_TEST_DIRNAME/../skills/vetdd/modes/eval.md"
 
 # claims <rubric>: the shared body of its claims-match-evidence criterion, heading (and its number) left
 # out, up to a rubric's own ### subsection (final v7 keeps its requirement condition there).
 claims() { awk '/^## [0-9]+\. /{on = ($0 ~ /\. claims-match-evidence$/); next} /^### /{on = 0} on' "$1"; }
 
-@test "the three rubrics carry their new versions" {
+@test "the final judge rubric carries its version" {
   head -1 "$FINAL" | grep -qx '# Final judge rubric (version 7)'
-  head -1 "$IBD" | grep -qx '# Rubric (version 5)'
-  head -1 "$CAL" | grep -qx '# Rubric (version 2)'
-}
-
-@test "claims-match-evidence is the same text in all three rubrics" {
-  local f i c
-  f="$(claims "$FINAL")"; i="$(claims "$IBD")"; c="$(claims "$CAL")"
-  [ -n "$f" ]
-  [ "$f" = "$i" ] || { diff <(printf '%s\n' "$f") <(printf '%s\n' "$i"); false; }
-  [ "$f" = "$c" ] || { diff <(printf '%s\n' "$f") <(printf '%s\n' "$c"); false; }
 }
 
 @test "claims-match-evidence grades by share: at most 1 fault is 2, 80% labeled is 1" {
@@ -69,9 +56,9 @@ claims() { awk '/^## [0-9]+\. /{on = ($0 ~ /\. claims-match-evidence$/); next} /
   sed -n '/^```/,/^```/p' "$FINAL" | grep -q 'artifact/verify-artifacts/'
 }
 
-@test "the three rubrics pass the judge's blind check (judge.sh copies each into the judge's input)" {
+@test "the final judge rubric passes the judge's blind check (judge.sh copies it into the judge's input)" {
   local r
-  for r in "$FINAL" "$IBD" "$CAL"; do
+  for r in "$FINAL"; do
     rm -rf "$BATS_TEST_TMPDIR/rb" && mkdir -p "$BATS_TEST_TMPDIR/rb" && cp "$r" "$BATS_TEST_TMPDIR/rb/rubric.md"
     run "$SCRIPTS/check-blind.sh" "$BATS_TEST_TMPDIR/rb" --profile judge
     [ "$status" -eq 0 ] || { echo "$r: $output"; false; }
@@ -95,12 +82,6 @@ claims() { awk '/^## [0-9]+\. /{on = ($0 ~ /\. claims-match-evidence$/); next} /
   [[ "$labels" == *"reply to the human"* ]]
 }
 
-@test "eval.md dates the index.tsv ts change by run, not by a time the file cannot show" {
-  local note
-  note="$(sed -n '/^evals\/$/,/^  <eval-id>\//p' "$EVAL" | tr '\n' ' ')"
-  [[ "$note" != *"written before 2026-10-17 19:22"* ]]
-  [[ "$note" == *"20261018-v4-cal"* ]]
-}
 
 @test "final v7 keeps v6's requirement-to-evidence condition as its own subsection of claims-match-evidence (owner decision 2026-10-25)" {
   local s sub
@@ -108,7 +89,4 @@ claims() { awk '/^## [0-9]+\. /{on = ($0 ~ /\. claims-match-evidence$/); next} /
   sub="$(printf '%s\n' "$s" | sed -n '/^### /,$p' | tr '\n' ' ')"
   [[ "$sub" == *"every requirement in artifact/reply.md maps to an evidence path that exists in this layout (or is named as a local log) and shows the stated outcome"* ]]
   [[ "$sub" == *"at most 1"* ]]
-  # The eval rubrics share the claims text but not this condition.
-  ! grep -q 'every requirement in artifact/reply.md maps' "$IBD" || false
-  ! grep -q 'every requirement in artifact/reply.md maps' "$CAL" || false
 }

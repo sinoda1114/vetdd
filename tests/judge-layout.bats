@@ -1037,7 +1037,7 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   run JL --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD --allow-secrets 'c1/artifact/tests/*:email' \
     --allow-secrets 'c1/artifact/diff.patch:email' --allow-secrets 'c1/evidence/s1/runs/*:email' s1
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  # c*/ is an arena lane's form (arena-layout.sh passes it on): only with --lane, where * would otherwise
+  # c*/ is an arena lane's form: only with --lane, where * would otherwise
   # reach as deep as it likes into one label's layout.
   run JL --lane --before-close --out "$OUT.2" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD --allow-secrets 'c*/artifact/tests/*:email' s1
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -1146,16 +1146,6 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [ ! -e "$OUT" ]
 }
 
-@test "r1: an arena lane (--lane) refuses an --allow-secrets or --allow-words glob naming .claude, which arena-layout repeats unrenamed" {
-  local f
-  for f in "--allow-secrets c1/artifact/tests/.claude/*:assignment" "--allow-words c*/artifact/tests/.claude/*:openai"; do
-    # shellcheck disable=SC2086
-    run JL --lane --before-close --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD $f s1
-    [ "$status" -eq 2 ] || { echo "$f: $output"; false; }
-    [[ "$output" == *".agent"* ]] || { echo "$f: $output"; false; }
-    [ ! -e "$OUT" ]
-  done
-}
 
 # --- review round 2 (fix/judge-layout-verify) -------------------------------------------------------
 

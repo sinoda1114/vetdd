@@ -971,10 +971,6 @@ b.js"
   sed -n '/^## Close/,/^## Traps/p' "$doc" | grep -q 'mutate-ranges.sh'
 }
 
-@test "swarm and arena Close run each slice's mutation audit on mutate-ranges.sh over the integrated tree" {
-  grep -q 'mutate-ranges.sh <slice>' "$SCRIPTS/../parallel/swarm.md"
-  grep -q 'mutate-ranges.sh' "$SCRIPTS/../parallel/arena.md"
-}
 
 @test "the documented use stops on exit 2 or 3 instead of running Stryker with an empty --mutate (#74 item 7)" {
   local doc="$SCRIPTS/../modes/test.md" sec

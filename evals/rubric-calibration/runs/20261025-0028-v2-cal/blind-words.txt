@@ -1,3 +1,0 @@
-known-good (hand-made, one unlabeled sentence)
-known-bad (hand-made)
-empty (hand-made)

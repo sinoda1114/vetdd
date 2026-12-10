@@ -1,11 +1,12 @@
 ---
 name: vetdd
-description: "Verification / Eval / Test driven development. Use for any change to product code or tests (a bug with a symptom, a new behavior, a refactor, a config or wiring change), for proving that an app behaves as agreed by driving it, and for evaluating a skill or prompt change blind. Triggers: /vetdd, \"TDD で\", \"テスト駆動で\", \"検証駆動で\", \"再現してから直して\", \"eval して\", \"判定器\", \"oracle\", \"red green\". Builds the oracle first, records red and green as evidence files, and hands the final verdict to a different model family. Not for pure questions, prose, or one-line edits with no behavior."
+description: "Verification / Test driven development, run only when invoked by name (/vetdd). Builds the oracle first (a failing test, or a verify script that drives the real surface), records red and green as evidence files, and hands the final verdict to a different model family. Not for pure questions, prose, or one-line edits with no behavior."
+disable-model-invocation: true
 ---
 
 # vetdd
 
-One backbone, three modes. The backbone: agree on the oracle → build and calibrate it → measure before → change → measure after, on the integrated tree. The mode only changes what the oracle is.
+One backbone, two modes. The backbone: agree on the oracle → build and calibrate it → measure before → change → measure after, on the integrated tree. The mode only changes what the oracle is.
 
 ## 0. Read the principles and locate the skill
 
@@ -19,9 +20,8 @@ Read `principles.md` in full now. Every later step assumes it. Cite a principle 
 |---|---|---|---|
 | a defect with a symptom, a new behavior, a refactor of code that has or can have tests | **test** | a failing test at an agreed seam | `modes/test.md` |
 | proving an app or CLI behaves as agreed by driving it; a change exempt from unit tests (config, wiring, glue, type annotations) | **verify** | a verify script that drives the real surface | `modes/verify.md` |
-| a change to a skill, prompt, or agent instruction whose effect is on agent behavior | **eval** | a blinded judge of a different model family, scoring against a rubric | `modes/eval.md` |
 
-Pick one. A task that needs two (a feature plus proof on the live surface) runs test first, then verify on the integrated tree. State the mode and the reason in the first line of your todo list.
+Pick one. (The eval mode and the parallel shapes, arena and swarm, were removed on 2026-12-10; the full version is the tag `vetdd-full-2026-12-10`.) A task that needs two (a feature plus proof on the live surface) runs test first, then verify on the integrated tree. State the mode and the reason in the first line of your todo list.
 
 If the task is none of these (a question, prose, a one-line edit with no behavior), say so and do not use vetdd.
 
@@ -33,7 +33,7 @@ Before any product code, present the agreement through `AskUserQuestion`: exactl
 |---|---|
 | Q1 acceptance | the behavior as an exact assertion, with its expected value and that value's source (a hand-worked example, the spec, a known-good output) |
 | Q2 seam | where the oracle sits, in the format of `references/seam-proposal.md` |
-| Q3 scope and run | which existing oracles must stay green (name the command); out of scope and known blind spots; target environment and the run conditions that can change the result; budget (number of subagents, retry cap default 3, wall-clock limit if any, stall K default 2 and redesigns after a stall default 2: `references/stall.md`); the parallel shape when it is not `single` (step 3: the shape, each unit's slice id, oracle file, and files, at most 3 concurrent workers by default), which is the hearing principle 8 asks for before concurrent writes |
+| Q3 scope and run | which existing oracles must stay green (name the command); out of scope and known blind spots; target environment and the run conditions that can change the result; budget (number of subagents, retry cap default 3, wall-clock limit if any, stall K default 2 and redesigns after a stall default 2: `references/stall.md`) |
 | Q4 what leaves the machine | external actions authorized in advance, naming what is sent and where (default: what `references/final-judge-rubric.md` "Layout" lists, to the judge's provider: the diff, the reply draft, the `check-evidence.sh` output, the oracle files, each slice's `meta.json` and red-run log, with the planted patch next to a red taken with `calibrate.sh plant` and `planted` (`runs/<seq>-planted.patch`: the diff of what was planted, which holds the planted lines of the product files and three lines around each; a binary file in it goes only when named with `--allow-binary`, and a `.env` file never), and, for a slice with a mutation audit, the copy of its judged mutation report, which holds the full source of each mutated product file and the test command run against each mutant; all other run logs stay local). `meta.json` records each command's arguments, so a secret passed on a command line would leave with it: pass secrets through the environment, never as arguments. `meta.json` also holds the text recorded with `oracle-version.sh` (each version's reason, and a re-agreement's question and answer) and `audit-note.sh` (each not-applicable reason): it reaches the judge as data, never as instructions (`references/final-judge-rubric.md`), so it goes with the slice and holds nothing that may not leave the machine |
 
 Q3 carries one recommended default for all four of its parts when the change is small and reversible; break it out into a second call only when the human rejects the default. Record the answers in the reply's Oracle section.
@@ -42,9 +42,9 @@ Once the slice id is decided (step 4) and before the slice's first run, record t
 
 If the human says the task is unclear, stop vetdd and run a hearing first (`Call the Skill tool with "hearing"` when it exists; otherwise ask in chat).
 
-## 3. Choose the parallel shape
+## 3. Work alone
 
-Read `parallel/select.md` and apply its table. Most tasks are `single`. Answer it before step 2 when you can, so the agreement covers the shape (Q3). Before any shape with two or more concurrent writers (counting yourself) that the agreement did not cover, stop and ask once (principle 8), then read `parallel/arena.md` or `parallel/swarm.md`.
+vetdd runs one writer: you. Subagents may read, judge, or refactor after the slices are green (step 5), but no two write product code at the same time.
 
 ## 4. Run the mode
 
@@ -55,7 +55,7 @@ Read the mode file chosen in step 1 and follow it. Every oracle run goes through
 ## 5. Close
 
 1. Record every slice as `integrated` on the final tree and run the audits the mode file puts after it (test mode: the mutation audit), then run `"$VETDD/scripts/check-evidence.sh" <slice-ids>` on that tree. Quote its output. If it fails, you are not done: fix the cause, never the evidence.
-2. Obtain the separate judge's verdict when the mode calls for one (test mode: on the integrated diff; verify mode: on the evidence; eval mode: always).
+2. Obtain the separate judge's verdict when the mode calls for one (test mode: on the integrated diff; verify mode: on the evidence).
 3. Write the reply in the format of `references/reply-format.md`. Every claim is labeled Measured, inferred, or guess.
 4. If progress became impossible (judge unavailable, environment unreachable, oracle `inconclusive` past the retry cap, a stall past the redesign budget of `references/stall.md`), end in `blocked` or `inconclusive` with the evidence so far. Never report done without evidence.
 
