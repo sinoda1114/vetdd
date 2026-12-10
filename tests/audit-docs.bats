@@ -5,7 +5,6 @@
 load test_helper
 
 VERIFY="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
-EVAL="$BATS_TEST_DIRNAME/../skills/vetdd/modes/eval.md"
 
 @test "verify mode has an Audits step: a dead surface must not pass" {
   sed -n '/^### B\./,/^### C\./p' "$VERIFY" | grep -q 'Dead surface'
@@ -36,17 +35,7 @@ EVAL="$BATS_TEST_DIRNAME/../skills/vetdd/modes/eval.md"
   grep -q 'agreed surface' "$VERIFY"
 }
 
-@test "eval mode has an Audits section: an empty candidate and a label swap in the rubric calibration" {
-  grep -q '^## Audits' "$EVAL"
-  sed -n '/^## Audits/,/^## /p' "$EVAL" | grep -q 'empty'
-  sed -n '/^## Audits/,/^## /p' "$EVAL" | grep -q 'swap'
-  # The rubric calibration step points to it.
-  grep -q '^2\. \*\*Calibrate the rubric\*\*.*Audits' "$EVAL"
-}
 
-@test "eval mode pins the rubric by its sha256 in synthesis.md, so a change after a result shows" {
-  sed -n '/^## Audits/,/^## /p' "$EVAL" | grep -q 'sha256'
-}
 
 # --- review round 1 ------------------------------------------------------------------------------
 
@@ -71,25 +60,7 @@ EVAL="$BATS_TEST_DIRNAME/../skills/vetdd/modes/eval.md"
   [[ "$m" == *"an absolute path runs the original"* ]]
 }
 
-@test "index.tsv has a rubric_sha256 column, and the Audits name the run's copy of the rubric (M5)" {
-  grep -q 'index.tsv .*promoted  rubric_sha256' "$EVAL"
-  sed -n '/^## Audits/,/^## /p' "$EVAL" | grep -q 'runs/<run-id>/rubric.md'
-}
 
-@test "#102: the rubric pin copies rubric_sha256 from judge.json.meta.json and checks the run's copy against it" {
-  local pin layout
-  pin="$(grep -- '- \*\*Rubric pin\.\*\*' "$EVAL")"
-  [[ "$pin" == *'`rubric_sha256` in `judge.json.meta.json`'* ]]
-  [[ "$pin" == *'in `synthesis.md` and in the `rubric_sha256` column of its `index.tsv` line'* ]]
-  [[ "$pin" == *'`runs/<run-id>/rubric.md`'* ]]
-  [[ "$pin" == *"changed after the judge graded it, or was not the file passed as \`--rubric\`"* ]]
-  # A meta file from before the field: the run's copy, as before.
-  [[ "$pin" == *"has no \`rubric_sha256\`"* ]]
-  # judge.sh exit 8 writes no meta file and prints the sha256 instead.
-  [[ "$pin" == *"exit 8"* ]]
-  layout="$(grep '^      judge.json.meta.json ' "$EVAL")"
-  [[ "$layout" == *"rubric_sha256"* ]]
-}
 
 # --- review round 2 ------------------------------------------------------------------------------
 
@@ -113,9 +84,6 @@ EVAL="$BATS_TEST_DIRNAME/../skills/vetdd/modes/eval.md"
   sed -n '/^### B\./,/^### C\./p' "$VERIFY" | grep -q 'after the final `integrated`'
 }
 
-@test "the label swap is graded under its own run id, so the first grading is kept" {
-  sed -n '/^## Audits/,/^## /p' "$EVAL" | grep -q -- '-swap'
-}
 
 @test "calibrate.sh names --infra-exit in its usage and in the unknown-option message (N3), and --test-report there too (#5)" {
   grep -q 'unknown option: $1 (--file, --oracle-file, --seam, --oracle-version, --infra-exit, --test-report)' "$SCRIPTS/calibrate.sh"

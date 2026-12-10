@@ -183,7 +183,6 @@ draft() {
   grep -q 'blocked' "$s"
   grep -q 'references/stall.md' "$SCRIPTS/../modes/test.md"
   grep -q 'references/stall.md' "$SCRIPTS/../SKILL.md"
-  grep -q 'stall' "$SCRIPTS/../parallel/arena.md"
 }
 
 # --- review round 2 ----------------------------------------------------------------------------------
@@ -240,15 +239,7 @@ draft() {
   [[ "$output" == *"handover-2.md is a link"* ]]
 }
 
-@test "r2: a stalled worker commits its work in progress and stops; the redesign is a new slice id" {
-  grep -q 'commit your work in progress' "$SCRIPTS/../references/subagent-brief.md"
-  grep -q -- '-r<n>' "$SCRIPTS/../references/stall.md"
-}
 
-@test "PR #43: a stalled worker's WIP commit skips the evidence hook (VETDD_BYPASS=1), since its latest after is red" {
-  grep -q 'VETDD_BYPASS=1 git commit -m "wip: stalled"' "$SCRIPTS/../references/subagent-brief.md"
-  grep -q 'VETDD_BYPASS=1' "$SCRIPTS/../references/stall.md"
-}
 
 @test "triage: test mode and the brief pass the agreed K to stall.sh" {
   grep -q 'stall.sh" <slice> --k <the agreed K>' "$SCRIPTS/../modes/test.md"

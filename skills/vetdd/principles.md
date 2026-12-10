@@ -30,7 +30,7 @@ The author runs the oracle as often as needed while iterating, but never issues 
 
 ## 7. one-oracle-per-unit
 
-Split work so each unit ends in its own observable pass or fail, and each unit follows principle 3 in full. Arena (several candidates for one task) shares the contract and the oracle, draws all candidates from the author family so that one judge family stays separate, and isolates each candidate's write target and mutable runtime resources. Swarm (units of one task) additionally requires that units touch different files and change no contract another unit depends on; otherwise keep one writer. One writer per worktree; readers may share. Mutable state that worktrees still share (the stash, global config, external services) is either left untouched by workers or arbitrated by the parent, as the parallel files define. The parent integrates from a common base, obtains `integrated` evidence and the separate judge's verdict on that tree, and completion is judged there, never on a worker's slice.
+Split work so each unit ends in its own observable pass or fail, and each unit follows principle 3 in full. vetdd keeps one writer; readers may share. The parent integrates from a common base, obtains `integrated` evidence and the separate judge's verdict on that tree, and completion is judged there, never on a worker's slice.
 
 ## 8. stop-only-for-oracle-and-irreversible
 
