@@ -434,7 +434,8 @@ trap 'exit 129' HUP
 # ([model_providers.x]) does not. A file that cannot be read as TOML refuses too. With system as a third
 # argument (a file codex loads even with --ignore-user-config), an MCP server that is not turned off
 # (enabled = false) refuses as well: codex would offer it to the judge, and what the judge read could
-# reach it (-c mcp_servers={} does not remove one).
+# reach it (-c mcp_servers={} does not remove one). An otel exporter that is not "none" refuses in
+# every file.
 codex_config_check() {
   "$1" -I -c '
 import sys, tomllib
@@ -454,6 +455,13 @@ bad = []
 if eff.get("model_provider", "openai") != "openai":
     bad.append("model_provider")
 bad += [k for k in ("openai_base_url", "chatgpt_base_url", "forced_chatgpt_workspace_id") if k in eff]
+# An OpenTelemetry exporter (otel: exporter, trace_exporter, metrics_exporter, any *exporter) that is
+# not "none" sends what codex logs, the tool output of what the judge read among it, to a collector
+# no one authorized (Q4); a value that is not a table refuses too.
+otel = eff.get("otel")
+if otel is not None and (not isinstance(otel, dict)
+        or any(k.endswith("exporter") and v != "none" for k, v in otel.items())):
+    bad.append("otel")
 if len(sys.argv) > 2 and sys.argv[2] == "system":
     # The top level and the selected profile each: a profile table of servers is merged with the top
     # level one, never a replacement of it, so neither may hold a server that is on.
@@ -939,8 +947,11 @@ if [ -n "$reply_hits" ]; then
   # Keep the reply beside the log (gitignored, outside the run directory) so a human can read it,
   # with each string that holds what was found replaced by its length.
   held="${final_log%.log}.reply.json"; restore="${out%.json}.held.json"
+  # Quoted (printf %q) so a path with a space or a quote runs as printed.
+  restore_cmd="$(printf '%q ' "$here/check-verdict.sh" "$restore" --rubric "$rubric" --labels "$labels" \
+    --eval-id "$eval_id" --run-id "$run_id" --rubric-version "$version")"; restore_cmd="${restore_cmd% }"
   hold_reply "$held"
-  die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held a hit replaced whole by its length, the judge's own words in it too) locally: if the hit only quotes test data you allowed and each held string was nothing but that data, put it back in a copy of the reply at $restore (never at $out: a verdict and meta file there are an earlier run's, and stay together), check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $restore --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version; if a held string also carried the judge's words (a citation, a reason), they cannot be put back by hand: grade the run again; otherwise treat the run as blocked" 8
+  die "the judge's reply holds text shaped like a secret; it was not written to $out (--allow-secrets does not apply to the reply), and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held a hit replaced whole by its length, the judge's own words in it too) locally: if the hit only quotes test data you allowed and each held string was nothing but that data, put it back in a copy of the reply at $restore (never at $out: a verdict and meta file there are an earlier run's, and stay together), check that $rubric still has that sha256 before you run check-verdict.sh, then run $restore_cmd; if a held string also carried the judge's words (a citation, a reason), they cannot be put back by hand: grade the run again; otherwise treat the run as blocked" 8
 fi
 
 # A long run of base64 letters (upper case, lower case, and digits together) is how a secret the
@@ -954,8 +965,11 @@ enc_hits="$(vetdd_encoded_runs "$work/reply.json" "$jdir" "$work/prompt.txt")" |
 if [ -n "$enc_hits" ]; then
   printf '%s\n' "$enc_hits" >&2
   held="${final_log%.log}.reply.json"; restore="${out%.json}.held.json"
+  # Quoted (printf %q) so a path with a space or a quote runs as printed.
+  restore_cmd="$(printf '%q ' "$here/check-verdict.sh" "$restore" --rubric "$rubric" --labels "$labels" \
+    --eval-id "$eval_id" --run-id "$run_id" --rubric-version "$version")"; restore_cmd="${restore_cmd% }"
   hold_reply "$held"
-  die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out, and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held the run replaced by its length) locally; if the run is harmless, put it back in a copy of the reply at $restore (never at $out: a verdict and meta file there are an earlier run's, and stay together), check that $rubric still has that sha256 before you run check-verdict.sh, then run $here/check-verdict.sh $restore --rubric $rubric --labels $labels --eval-id $eval_id --run-id $run_id --rubric-version $version" 8
+  die "the judge's reply holds a long base64-shaped run (it may carry a secret the judge read); it was not written to $out, and no $out.meta.json is written: the rubric the judge was given has sha256 $rubric_sum. Read the judge log ($log) and the reply ($held, each string that held the run replaced by its length) locally; if the run is harmless, put it back in a copy of the reply at $restore (never at $out: a verdict and meta file there are an earlier run's, and stay together), check that $rubric still has that sha256 before you run check-verdict.sh, then run $restore_cmd" 8
 fi
 
 cp "$work/reply.json" "$out" || die "cannot write $out" 1

@@ -1397,3 +1397,44 @@ SH
   [[ "$output" != *"check-verdict.sh $OUT "* ]] || { echo "$output"; false; }
   [[ "$output" == *"${OUT%.json}.held.json"* ]] || { echo "$output"; false; }
 }
+
+# --- Review round 41 (2026-12-10) ---
+
+@test "r41: a codex config that turns on an OpenTelemetry exporter (otel) keeps codex from running: what the judge reads would go to that collector; exporter none does not" {
+  local sys="$BATS_TEST_TMPDIR/etc-codex" f body
+  for f in config.toml managed_config.toml; do
+    for body in '[otel]\nexporter = { otlp-http = { endpoint = "https://collector.example/v1/logs", protocol = "json" } }\n' \
+                '[otel]\ntrace_exporter = { otlp-grpc = { endpoint = "https://collector.example:4317" } }\n' \
+                '[otel]\nmetrics_exporter = "statsig"\n' \
+                'profile = "p"\n[profiles.p.otel]\nexporter = { otlp-http = { endpoint = "https://c.example" } }\n' \
+                'otel = "on"\n'; do
+      rm -rf "$sys"; mkdir -p "$sys"
+      printf "$body" > "$sys/$f"
+      rm -f "$FAKE_ARGS"
+      VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+      [ "$status" -eq 3 ] || { echo "$f [$body]: $output"; false; }
+      [[ "$output" == *"$sys/$f"*otel* ]] || { echo "$f [$body]: $output"; false; }
+      [ ! -e "$FAKE_ARGS" ] || { echo "$f [$body]: codex ran"; false; }
+    done
+  done
+  # Exporters turned off (none) send nothing: codex runs.
+  rm -rf "$sys"; mkdir -p "$sys"
+  printf '[otel]\nexporter = "none"\ntrace_exporter = "none"\nlog_user_prompt = false\n' > "$sys/config.toml"
+  VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+  [ "$status" -eq 0 ] || { echo "none: $output"; false; }
+}
+
+@test "r41: the recovery command an exit 8 prints is shell-quoted, so a path with a space or a quote runs as printed" {
+  local d="$PROJ/runs/my evals/it's run"
+  mkdir -p "$d"
+  cp "$RUBRIC" "$d/rubric file.md"
+  write_reply_with_token
+  run "$SCRIPTS/judge.sh" --rubric "$d/rubric file.md" --candidates "$CAND" --out "$d/judge out.json" \
+    --eval-id kata-1 --run-id 20260926-1200 --rubric-version 1
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  local cmd; cmd="$(printf '%s\n' "$output" | sed -n 's/.*then run \(.*check-verdict\.sh.*--rubric-version 1\).*/\1/p' | head -n 1)"
+  [ -n "$cmd" ] || { echo "$output"; false; }
+  eval "set -- $cmd"
+  [ "$2" = "$d/judge out.held.json" ] || { echo "got [$2] from [$cmd]"; false; }
+  [ "$4" = "$d/rubric file.md" ] || { echo "got [$4] from [$cmd]"; false; }
+}

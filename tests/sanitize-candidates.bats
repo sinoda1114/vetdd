@@ -885,3 +885,12 @@ exec /bin/mv "$@"'
   [ "$(jq -c '.runs[0].conditions.env_keys' "$DEST/c1/evidence/s1/meta.json")" = '["VETDD_ALPHA","VETDD_JUDGE_PROVIDERS"]' ] || { cat "$DEST/c1/evidence/s1/meta.json"; false; }
   jq -e '.runs[0].conditions.env_keys | index("VETDD_DEVIN_TIMEOUT")' "$SRC/.vetdd/evidence/s1/meta.json" > /dev/null
 }
+
+@test "r41: a file named meta.json.tmp in the evidence is copied as it is, beside a meta.json the judge settings are taken out of" {
+  printf '{"slice_id":"s1","runs":[{"conditions":{"env_keys":["VETDD_ALPHA","VETDD_DEVIN_TIMEOUT"]}}]}\n' > "$SRC/.vetdd/evidence/s1/meta.json"
+  printf 'kept as it is\n' > "$SRC/.vetdd/evidence/s1/meta.json.tmp"
+  run san --src "$SRC" --label c1 --dest "$DEST"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(cat "$DEST/c1/evidence/s1/meta.json.tmp")" = "kept as it is" ] || { ls -la "$DEST/c1/evidence/s1"; false; }
+  [ "$(jq -c '.runs[0].conditions.env_keys' "$DEST/c1/evidence/s1/meta.json")" = '["VETDD_ALPHA"]' ]
+}

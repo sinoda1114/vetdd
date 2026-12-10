@@ -296,7 +296,8 @@ copy_into() {
     # env_keys are left out of the copy, which the blind check would refuse; the workspace keeps them.
     local m
     while IFS= read -r -d '' m; do
-      vetdd_drop_judge_env_keys "$m" "$m.tmp" && mv -f "$m.tmp" "$m" || die "copying the evidence failed" 1
+      # Through $work (outside the copy): a file of the evidence named meta.json.tmp stays as it is.
+      vetdd_drop_judge_env_keys "$m" "$work/meta.json.tmp" && mv -f "$work/meta.json.tmp" "$m" || die "copying the evidence failed" 1
     done < <(find "$1/evidence" -type f -name meta.json -print0)
   fi
   if [ -n "$transcript" ]; then
