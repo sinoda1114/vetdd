@@ -1037,7 +1037,7 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   run JL --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD --allow-secrets 'c1/artifact/tests/*:email' \
     --allow-secrets 'c1/artifact/diff.patch:email' --allow-secrets 'c1/evidence/s1/runs/*:email' s1
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  # c*/ is an arena lane's form: only with --lane, where * would otherwise
+  # c*/ is the --lane form (judge-layout.sh keeps --lane; its arena caller was removed on 2026-12-10): only with --lane, where * would otherwise
   # reach as deep as it likes into one label's layout.
   run JL --lane --before-close --out "$OUT.2" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD --allow-secrets 'c*/artifact/tests/*:email' s1
   [ "$status" -eq 0 ] || { echo "$output"; false; }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # #60, #53, #56 item 1 (owner decision 2026-10-24): claims-match-evidence graded by the share of
-# labeled lines, with one text in the final judge's rubric (v7) and the two eval rubrics
-# (implement-business-days v5, rubric-calibration v2); the Result line exempt; a local log is a
+# labeled lines, in the final judge's rubric (v7) (the two eval rubrics that shared its text were
+# removed with the eval mode on 2026-12-10); the Result line exempt; a local log is a
 # Measured path. Final v7 also counts an overridden-expectation calibration red, reads a planted red as
 # a red for the planted defect, and lists artifact/verify-artifacts/ in its Layout. Docs only.
 

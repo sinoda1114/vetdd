@@ -975,7 +975,7 @@ b.js"
 @test "the documented use stops on exit 2 or 3 instead of running Stryker with an empty --mutate (#74 item 7)" {
   local doc="$SCRIPTS/../modes/test.md" sec
   # No command substitution inside --mutate: it would go on with an empty value when the script fails.
-  ! grep -rn -- '--mutate "$(' "$SCRIPTS" "$SCRIPTS/../modes" "$SCRIPTS/../parallel" "$SCRIPTS/../SKILL.md" || false
+  ! grep -rn -- '--mutate "$(' "$SCRIPTS" "$SCRIPTS/../modes" "$SCRIPTS/../SKILL.md" || false
   sed -n '2,/^set -u/p' "$SCRIPTS/mutate-ranges.sh" | grep -qF 'r="$(mutate-ranges.sh <slice>)" && npx --no-install stryker run <config> --mutate "$r"'
   sec="$(sed -n '/^### Mutation/,/^## /p' "$doc" | tr '\n' ' ')"
   [[ "$sec" == *'r="$("$VETDD/scripts/mutate-ranges.sh" <slice>)" &&'* ]] || { echo "$sec"; false; }

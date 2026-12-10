@@ -1,12 +1,12 @@
 # Stall
 
-A slice is stalled when retrying the same design stops paying: K+1 failed attempts in a row (K = 2 by default; the agreement's Q3 can change it) whose failure counts never fall. An attempt is an `after` run that ended `target_failure`; its count is the runner's `tests.failed` when the run took `--test-report` and the report is usable, else the count before it (a runner that failed before any test is no progress), and 1 for the first. Each command is its own sequence (the slice's test, the whole suite, the type check), and a pass of that command starts it over; a new oracle version, and each stall once counted (the redesign boundary), start every sequence over. An `infrastructure_error` never counts (the environment, not the design, failed: principle 8 says `blocked`). `"$VETDD/scripts/stall.sh" <slice>` says so: exit 3 is a stall. In an arena, `arena-layout.sh` exit 5 (no lane green) is a stall of the arena's task.
+A slice is stalled when retrying the same design stops paying: K+1 failed attempts in a row (K = 2 by default; the agreement's Q3 can change it) whose failure counts never fall. An attempt is an `after` run that ended `target_failure`; its count is the runner's `tests.failed` when the run took `--test-report` and the report is usable, else the count before it (a runner that failed before any test is no progress), and 1 for the first. Each command is its own sequence (the slice's test, the whole suite, the type check), and a pass of that command starts it over; a new oracle version, and each stall once counted (the redesign boundary), start every sequence over. An `infrastructure_error` never counts (the environment, not the design, failed: principle 8 says `blocked`). `"$VETDD/scripts/stall.sh" <slice>` says so: exit 3 is a stall.
 
 Run `stall.sh` after each failed attempt. Before the next attempt on a stalled slice, take these steps.
 
 ## 1. Write the handover
 
-Write a draft with these headings, each on a line of its own, and record it with `"$VETDD/scripts/handover.sh" <slice> --file <draft>` (it becomes `.vetdd/evidence/<slice>/handover-<n>.md`; in an arena, one per red lane, under that lane's slice):
+Write a draft with these headings, each on a line of its own, and record it with `"$VETDD/scripts/handover.sh" <slice> --file <draft>` (it becomes `.vetdd/evidence/<slice>/handover-<n>.md`):
 
 - `## Unmet requirement`: which agreed criterion (Q1) is still red.
 - `## Expected and actual`: the literal expected value and what came back, from the logs.
@@ -15,7 +15,7 @@ Write a draft with these headings, each on a line of its own, and record it with
 - `## Why it failed`: the cause, not the symptom: why this design cannot reach the expected value.
 - `## Reusable results`: what the next design keeps (tests, helpers, findings), with paths.
 
-Pass/fail alone is not a handover: the next design needs the reasons. A handover is also the record that the slice was redesigned: `check-evidence.sh` rule 11 fails one that lacks a heading, and warns when the record holds more stalls (at the default K) than handovers. A worker (a subagent author, a swarm unit, an arena runner) does not write it: it stops at a stall and reports `stall.sh`'s output, and the parent writes the handover and chooses the exit.
+Pass/fail alone is not a handover: the next design needs the reasons. A handover is also the record that the slice was redesigned: `check-evidence.sh` rule 11 fails one that lacks a heading, and warns when the record holds more stalls (at the default K) than handovers. A worker (a subagent author) does not write it: it stops at a stall and reports `stall.sh`'s output, and the parent writes the handover and chooses the exit.
 
 ## 2. Take one of the two exits
 
