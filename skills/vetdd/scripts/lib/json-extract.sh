@@ -22,7 +22,8 @@
 # would read as top-level objects. The work is bounded, so a hostile output (closed but
 # invalid nested brackets make every start scan to the end) cannot make it run for long: past 20
 # million bytes walked, 8 MiB decoded, or 500 brackets that never close, it gives up and returns 1
-# (no object: the judge falls back), never an object found before the end.
+# (no object: the judge falls back), never an object found before the end. A "[" with a comma right
+# after it ([, {...}], a list missing its first element) also returns 1: the reply is broken.
 vetdd_last_json_object() {
   perl -MJSON::PP -e '
     my $max = 1 << 20; my $s = "";
@@ -169,6 +170,9 @@ vetdd_last_json_object() {
     while ($i < $n) {
       my $c = substr($s, $i, 1);
       if ($c ne "{" && $c ne "[") { $i++; next }
+      # A "[" with a comma right after it (whitespace between aside) is a list whose first element is
+      # missing ([, {...}]): the reply is broken, so it has no answer, never an object inside it.
+      exit 1 if $c eq "[" && substr($s, $ws->($i + 1), 1) eq ",";
       my ($d, $ins, $esc, $j) = (0, 0, 0, -1);
       for (my $k = $i; $k < $n; $k++) {
         exit 1 if ++$walked > 20_000_000;

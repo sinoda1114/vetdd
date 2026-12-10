@@ -364,8 +364,10 @@ $(d_cred_values "$d_root/data/devin/credentials.toml")"
   d_pgid=""
   # The watchdog may mark a timeout as devin exits (a finished but not yet reaped devin still
   # answers kill -0); it is stopped now. A devin that exited 0 before its deadline did finish in time;
-  # one that exited 0 after it (it got TERM, and its handler exits 0) did not.
-  [ "$d_rc" -ne 0 ] || [ $((SECONDS - d_t0)) -ge "$d_limit" ] || rm -f "$d_ctl/timed-out"
+  # one that returned at or after it (it got TERM and its handler exits 0, or it exited between two
+  # of the watchdog's looks) did not, and is marked here whether or not the watchdog did.
+  if [ $((SECONDS - d_t0)) -ge "$d_limit" ]; then : > "$d_ctl/timed-out"
+  elif [ "$d_rc" -eq 0 ]; then rm -f "$d_ctl/timed-out"; fi
   # The watchdog looks every half second: output written past the cap between its looks, by a devin
   # that then exited, is caught here.
   ! d_over_cap "$d_o" "$d_e" "$d_root/export.json" || : > "$d_ctl/too-large"

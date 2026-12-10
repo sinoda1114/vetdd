@@ -138,3 +138,13 @@ sha256_of() {
 validate_schema() {
   node "$BATS_TEST_DIRNAME/helpers/validate-schema.mjs" "$SCHEMA" "$1"
 }
+
+# held_reply: the reply judge.sh held on an exit 8, beside the log of the attempt that held it
+# (<log>.attempt.XXXXXX/reply.json); a path that does not exist when no attempt holds one.
+held_reply() {
+  local f
+  for f in "${LOG%.log}".attempt.*/reply.json; do
+    [ -e "$f" ] && { printf '%s' "$f"; return 0; }
+  done
+  printf '%s' "${LOG%.log}.attempt.none/reply.json"
+}

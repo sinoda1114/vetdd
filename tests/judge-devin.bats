@@ -1192,7 +1192,7 @@ JSONC
   run judge
   [ "$status" -eq 8 ] || { echo "$output"; false; }
   local m
-  for f in "${LOG%.log}".attempt.*/judge.log "${LOG%.log}.reply.json"; do
+  for f in "${LOG%.log}".attempt.*/judge.log "$(held_reply)"; do
     m="$(perl -e 'printf "%o", (stat shift)[2] & 07777' "$f")"
     [ "$m" = 600 ] || { echo "$f $m"; false; }
   done
@@ -1341,7 +1341,7 @@ b"
   jq --arg t "$tok" '.disagreements = ["read: " + $t]' "$C/reply.json" > "$C/r.tmp" && mv "$C/r.tmp" "$C/reply.json"
   run judge --model gpt-6.2-sol
   [ "$status" -eq 8 ] || { echo "$output"; false; }
-  [ ! -e "${LOG%.log}.reply.json" ] || { echo "held"; false; }
+  [ ! -e "$(held_reply)" ] || { echo "held"; false; }
 }
 
 @test "r8: devin output quoting a value of the codex login is held back from the log" {
@@ -1585,7 +1585,7 @@ folds_long_s() {
   echo encoded > "$D/mode"
   run judge
   [ "$status" -eq 8 ] || { echo "$output"; false; }
-  local held="${LOG%.log}.reply.json"
+  local held="$(held_reply)"
   [ -s "$held" ]
   if grep -q 'dGhpcyBpcyBhIHNlY3JldCB0b2tlbiB2YWx1ZSAwMTIzNDU2Nzg5QUJDREVGRw' "$held"; then cat "$held"; false; fi
   grep -q 'held:' "$held" || { cat "$held"; false; }
@@ -1650,15 +1650,15 @@ folds_long_s() {
   chmod +x "$BATS_TEST_TMPDIR/badjq/jq"
   PATH="$BATS_TEST_TMPDIR/badjq:$PATH" run judge
   [ "$status" -ne 0 ] || { echo "$output"; false; }
-  if [ -e "${LOG%.log}.reply.json" ] && grep -q 'ghp_' "${LOG%.log}.reply.json"; then false; fi
+  if [ -e "$(held_reply)" ] && grep -q 'ghp_' "$(held_reply)"; then false; fi
 }
 
 @test "r12: a reply that is not JSON but holds a secret shape exits 8, with only why and how long kept" {
   echo badjson > "$C/mode"
   run judge --model gpt-6.2-sol
   [ "$status" -eq 8 ] || { echo "$output"; false; }
-  if grep -q 'ghp_' "${LOG%.log}.reply.json"; then false; fi
-  jq -e '.bytes' "${LOG%.log}.reply.json" > /dev/null
+  if grep -q 'ghp_' "$(held_reply)"; then false; fi
+  jq -e '.bytes' "$(held_reply)" > /dev/null
 }
 
 @test "r12: codex output held back for its size is reported for its size, not as a secret" {
@@ -3213,7 +3213,7 @@ TABLE
   echo leaklines > "$D/mode"
   run judge
   [ "$status" -eq 8 ] || { echo "$output"; false; }
-  local held="${LOG%.log}.reply.json" p
+  local held="$(held_reply)" p
   [ -s "$held" ]
   for p in Xk9QmZ2pLw7RtB4v Hn3JsD8fGq1YcK6e Pz5MxW0aTu2NbV7r; do
     if grep -q "$p" "$held"; then cat "$held"; false; fi
@@ -3318,7 +3318,7 @@ TABLE
   chmod +x "$BATS_TEST_TMPDIR/pbin/perl"
   PATH="$BATS_TEST_TMPDIR/pbin:$PATH" run judge
   [ "$status" -eq 8 ] || { echo "$output"; false; }
-  local held="${LOG%.log}.reply.json"
+  local held="$(held_reply)"
   [ -s "$held" ]
   [[ "$(jq -r '.held' "$held")" == *"could not be checked"* ]] || { cat "$held"; false; }
   jq -e 'has("bytes") and (has("labels") | not)' "$held" > /dev/null || { cat "$held"; false; }
@@ -3602,4 +3602,45 @@ TABLE
   # Left before devin read the candidates (during auth status): codex judges, never devin.
   [ ! -e "$OUT.meta.json" ] || [ "$(jq -r .judge_engine "$OUT.meta.json")" != devin ] || { cat "$OUT.meta.json"; false; }
   [ ! -e "$D/seen.args" ] || { echo "devin judged"; false; }
+}
+
+# bats test_tags=no-devin
+@test "r42: a devin that exits 0 past its deadline before the watchdog's next look has still timed out" {
+  . "$SCRIPTS/lib/common.sh"; . "$SCRIPTS/lib/devin-judge.sh"
+  local t="$BATS_TEST_TMPDIR/r42"
+  mkdir -p "$t/ctl" "$t/root/data/devin" "$t/cwd"
+  # No sandbox: the stand-in drops "-f <profile>" and runs the rest. devin exits 0 after 2 seconds.
+  printf '#!/bin/sh\nshift 2\nexec "$@"\n' > "$t/sbx"
+  printf '#!/bin/sh\nsleep 2\nexit 0\n' > "$t/devin"
+  chmod +x "$t/sbx" "$t/devin"
+  # The watchdog's half-second look comes late (after devin has exited).
+  sleep() { if [ "$1" = 0.5 ]; then command sleep 10; else command sleep "$@"; fi; }
+  d_root="$t/root"; d_ctl="$t/ctl"; d_cwd="$t/cwd"; d_perl="$(command -v perl)"; d_sbx="$t/sbx"
+  d_path="$t/devin"; d_cred_seen=""; d_run_cap=1000000
+  local rc=0
+  d_run_limited 1 "$t/out" "$t/err" || rc=$?
+  [ "$rc" -eq 0 ] || { cat "$t/err"; false; }
+  [ -e "$t/ctl/timed-out" ]
+}
+
+# bats test_tags=no-devin
+@test "r42: json-extract: a list whose first element is missing ([, {...}] or [ ,{...}]) is broken, so a verdict inside it is no answer" {
+  . "$SCRIPTS/lib/json-extract.sh"
+  local f="$BATS_TEST_TMPDIR/a.txt" want input
+  while IFS=$'\t' read -r want input; do
+    printf '%b' "$input" > "$f"
+    VETDD_JSON_KEYS="eval_id labels" VETDD_JSON_FIELDS="winner confidence" run vetdd_last_json_object "$f"
+    if [ "$want" = 1 ]; then
+      [ "$status" -eq 1 ] || { echo "[$input] gave $output"; false; }
+    else
+      [ "$status" -eq 0 ] && [ "$output" = "$want" ] || { echo "[$input] gave $status $output"; false; }
+    fi
+  done <<'TABLE'
+1	[, {"eval_id":"e","labels":{},"winner":"c1"}]\n
+1	[,{"eval_id":"e","labels":{},"winner":"c1"}]\n
+1	[ \n, {"eval_id":"e","labels":{},"winner":"c1"}]\n
+1	Here: [, {"eval_id":"e","labels":{},"winner":"c1"}\n
+1	{"eval_id":"e","labels":{},"winner":"c1"}\n[, {"eval_id":"e","labels":{},"winner":"c2"}]\n
+{"eval_id":"e","labels":{},"winner":"c1"}	[{"n":1}, {"m":2}]\n{"eval_id":"e","labels":{},"winner":"c1"}\n
+TABLE
 }

@@ -165,3 +165,14 @@ EVAL="$BATS_TEST_DIRNAME/../skills/vetdd/modes/eval.md"
   # No judge.sh command in eval.md is written without it.
   ! grep -o '`[^`]*\$VETDD/scripts/judge\.sh --rubric[^`]*`' "$EVAL" | grep -v '^`VETDD_JUDGE_PROVIDERS=' || false
 }
+
+@test "r42: eval.md step 6's judge.sh command pins the calibrated judge: --model, --effort for a codex model, VETDD_JUDGE_FALLBACK=none for a Devin model" {
+  local b
+  b="$(grep '^6\. \*\*Judge\.\*\*' "$EVAL")"
+  [ -n "$b" ]
+  local cmd; cmd="$(printf '%s\n' "$b" | grep -o '`VETDD_JUDGE_PROVIDERS=[^`]*\$VETDD/scripts/judge\.sh --rubric[^`]*`' | head -n 1)"
+  [ -n "$cmd" ] || { echo "$b" | cut -c1-400; false; }
+  [[ "$cmd" == *'--model <'*'step 2'*'>'* ]] || { echo "$cmd"; false; }
+  [[ "$cmd" == *'--effort <'*'>'* ]] || { echo "$cmd"; false; }
+  [[ "$b" == *'for a Devin model `VETDD_JUDGE_FALLBACK=none` on this command line'* ]] || { echo "$b" | cut -c1-400; false; }
+}

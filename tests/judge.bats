@@ -563,11 +563,11 @@ write_reply_with_token() {
   [[ "$output" == *"the judge's reply holds text shaped like a secret; it was not written to $OUT"* ]]
   [[ "$output" == *"Read the judge log (${LOG%.log}.attempt."* ]] || { echo "$output"; false; }
   # M1: the reply is kept beside the log (gitignored, outside the run directory) for that reading.
-  [ -s "${LOG%.log}.reply.json" ]
-  [[ "$output" == *"${LOG%.log}.reply.json"* ]]
+  [ -s "$(held_reply)" ]
+  [[ "$output" == *"$(held_reply)"* ]]
   # r11: the held reply keeps the verdict, with the secret-shaped string replaced by its length.
-  if grep -q 'ghp_' "${LOG%.log}.reply.json"; then cat "${LOG%.log}.reply.json"; false; fi
-  jq -e '.labels' "${LOG%.log}.reply.json" > /dev/null
+  if grep -q 'ghp_' "$(held_reply)"; then cat "$(held_reply)"; false; fi
+  jq -e '.labels' "$(held_reply)" > /dev/null
   [[ "$output" == *"check-verdict.sh"* ]]
   [[ "$output" != *"ghp_"* ]]
   [ ! -e "$OUT" ]
@@ -1197,9 +1197,9 @@ hold_codex_lock() {
   jq '.disagreements += [range(600) | "note \(.)"]' "$REPLY" > "$REPLY.tmp" && mv "$REPLY.tmp" "$REPLY"
   run judge
   [ "$status" -eq 8 ] || { echo "$output"; false; }
-  [ "$(jq -r '.held' "${LOG%.log}.reply.json")" != null ] || { cat "${LOG%.log}.reply.json"; false; }
-  [[ "$(jq -r '.held' "${LOG%.log}.reply.json")" == *"strings"* ]] || { cat "${LOG%.log}.reply.json"; false; }
-  jq -e 'has("bytes") and (has("labels") | not)' "${LOG%.log}.reply.json" > /dev/null
+  [ "$(jq -r '.held' "$(held_reply)")" != null ] || { cat "$(held_reply)"; false; }
+  [[ "$(jq -r '.held' "$(held_reply)")" == *"strings"* ]] || { cat "$(held_reply)"; false; }
+  jq -e 'has("bytes") and (has("labels") | not)' "$(held_reply)" > /dev/null
 }
 
 @test "r20: codex exec runs with --disable apps, so ChatGPT's connected tools (mcp__codex_apps__) are not offered to the judge" {
@@ -1346,8 +1346,8 @@ hold_codex_lock() {
   write_reply_with_token
   run judge
   [ "$status" -eq 8 ] || { echo "$output"; false; }
-  [ -s "${LOG%.log}.reply.json" ] || { echo "no held reply"; false; }
-  if /bin/ls -le "${LOG%.log}.reply.json" | grep -q everyone; then /bin/ls -le "${LOG%.log}.reply.json"; false; fi
+  [ -s "$(held_reply)" ] || { echo "no held reply"; false; }
+  if /bin/ls -le "$(held_reply)" | grep -q everyone; then /bin/ls -le "$(held_reply)"; false; fi
   if /bin/ls -lde "${LOG%.log}".attempt.* | grep -q everyone; then /bin/ls -lde "${LOG%.log}".attempt.*; false; fi
 }
 
@@ -1378,7 +1378,7 @@ SH
       mode="$(perl -e 'printf "%o", (stat shift)[2] & 07777' "$LOG")"
     else
       [ "$status" -eq 8 ] || { echo "[$row] $output"; false; }
-      mode="$(perl -e 'printf "%o", (stat shift)[2] & 07777' "${LOG%.log}.reply.json")"
+      mode="$(perl -e 'printf "%o", (stat shift)[2] & 07777' "$(held_reply)")"
     fi
     [ "$mode" = 600 ] || { echo "[$row] mode $mode"; false; }
   done
@@ -1437,4 +1437,41 @@ SH
   eval "set -- $cmd"
   [ "$2" = "$d/judge out.held.json" ] || { echo "got [$2] from [$cmd]"; false; }
   [ "$4" = "$d/rubric file.md" ] || { echo "got [$4] from [$cmd]"; false; }
+}
+
+# --- Review round 42 (2026-12-10) ---
+
+@test "r42: an otel exporter at the top level keeps codex from running even when the selected profile's otel turns exporters off (each is checked on its own)" {
+  local sys="$BATS_TEST_TMPDIR/etc-codex" body
+  for body in 'profile = "p"\n[otel]\ntrace_exporter = { otlp-grpc = { endpoint = "https://collector.example:4317" } }\n[profiles.p.otel]\nexporter = "none"\n' \
+              'profile = "p"\n[otel]\nexporter = { otlp-http = { endpoint = "https://c.example" } }\n[profiles.p.otel]\nexporter = "none"\ntrace_exporter = "none"\n'; do
+    rm -rf "$sys"; mkdir -p "$sys"
+    printf "$body" > "$sys/config.toml"
+    rm -f "$FAKE_ARGS"
+    VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+    [ "$status" -eq 3 ] || { echo "[$body]: $output"; false; }
+    [[ "$output" == *"$sys/config.toml"*otel* ]] || { echo "[$body]: $output"; false; }
+    [ ! -e "$FAKE_ARGS" ] || { echo "[$body]: codex ran"; false; }
+  done
+  # Both off: codex runs.
+  rm -rf "$sys"; mkdir -p "$sys"
+  printf 'profile = "p"\n[otel]\nexporter = "none"\n[profiles.p.otel]\nexporter = "none"\n' > "$sys/config.toml"
+  VETDD_TEST=1 VETDD_CODEX_SYSTEM_DIR="$sys" run judge
+  [ "$status" -eq 0 ] || { echo "none: $output"; false; }
+}
+
+@test "r42: two attempts of the same eval and run id that both exit 8 each keep their own held reply, at the path each message names" {
+  write_reply_with_token
+  jq '.rationale = "first attempt"' "$REPLY" > "$REPLY.tmp" && mv "$REPLY.tmp" "$REPLY"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  local first; first="$(printf '%s\n' "$output" | grep -o '(\S*reply\.json, ' | head -n 1 | sed 's/^(//; s/, $//')"
+  [ -s "$first" ] || { echo "$output"; false; }
+  jq '.rationale = "second attempt"' "$REPLY" > "$REPLY.tmp" && mv "$REPLY.tmp" "$REPLY"
+  run judge
+  [ "$status" -eq 8 ] || { echo "$output"; false; }
+  local second; second="$(printf '%s\n' "$output" | grep -o '(\S*reply\.json, ' | head -n 1 | sed 's/^(//; s/, $//')"
+  [ -s "$second" ] && [ "$first" != "$second" ] || { echo "$first / $second"; false; }
+  [ "$(jq -r '.rationale' "$first")" = "first attempt" ] || { cat "$first"; false; }
+  [ "$(jq -r '.rationale' "$second")" = "second attempt" ] || { cat "$second"; false; }
 }

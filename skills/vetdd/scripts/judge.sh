@@ -434,8 +434,8 @@ trap 'exit 129' HUP
 # ([model_providers.x]) does not. A file that cannot be read as TOML refuses too. With system as a third
 # argument (a file codex loads even with --ignore-user-config), an MCP server that is not turned off
 # (enabled = false) refuses as well: codex would offer it to the judge, and what the judge read could
-# reach it (-c mcp_servers={} does not remove one). An otel exporter that is not "none" refuses in
-# every file.
+# reach it (-c mcp_servers={} does not remove one). An otel exporter that is not "none", at the top
+# level or in the selected profile, refuses in every file.
 codex_config_check() {
   "$1" -I -c '
 import sys, tomllib
@@ -457,11 +457,16 @@ if eff.get("model_provider", "openai") != "openai":
 bad += [k for k in ("openai_base_url", "chatgpt_base_url", "forced_chatgpt_workspace_id") if k in eff]
 # An OpenTelemetry exporter (otel: exporter, trace_exporter, metrics_exporter, any *exporter) that is
 # not "none" sends what codex logs, the tool output of what the judge read among it, to a collector
-# no one authorized (Q4); a value that is not a table refuses too.
-otel = eff.get("otel")
-if otel is not None and (not isinstance(otel, dict)
-        or any(k.endswith("exporter") and v != "none" for k, v in otel.items())):
-    bad.append("otel")
+# no one authorized (Q4); a value that is not a table refuses too. The top level and the selected
+# profile are checked each on its own: how codex merges the two otel tables is not relied on, so an
+# exporter on in either refuses.
+otels = [c.get("otel")]
+if prof is not None:
+    otels.append(profs[prof].get("otel"))
+for otel in otels:
+    if otel is not None and (not isinstance(otel, dict)
+            or any(k.endswith("exporter") and v != "none" for k, v in otel.items())):
+        bad.append("otel"); break
 if len(sys.argv) > 2 and sys.argv[2] == "system":
     # The top level and the selected profile each: a profile table of servers is merged with the top
     # level one, never a replacement of it, so neither may hold a server that is on.
@@ -944,9 +949,10 @@ reply_hits="$(vetdd_find_secrets judge-reply < "$work/reply.json")" \
   || die "the secret check on the judge's reply failed; nothing was written to $out" 1
 if [ -n "$reply_hits" ]; then
   printf '%s\n' "$reply_hits" | vetdd_printable >&2
-  # Keep the reply beside the log (gitignored, outside the run directory) so a human can read it,
-  # with each string that holds what was found replaced by its length.
-  held="${final_log%.log}.reply.json"; restore="${out%.json}.held.json"
+  # Keep the reply beside this attempt's log (its own directory, gitignored, outside the run directory,
+  # so another attempt of the same ids never overwrites it) so a human can read it, with each string
+  # that holds what was found replaced by its length.
+  held="$attempt_dir/reply.json"; restore="${out%.json}.held.json"
   # Quoted (printf %q) so a path with a space or a quote runs as printed.
   restore_cmd="$(printf '%q ' "$here/check-verdict.sh" "$restore" --rubric "$rubric" --labels "$labels" \
     --eval-id "$eval_id" --run-id "$run_id" --rubric-version "$version")"; restore_cmd="${restore_cmd% }"
@@ -964,7 +970,7 @@ fi
 enc_hits="$(vetdd_encoded_runs "$work/reply.json" "$jdir" "$work/prompt.txt")" || die "the encoded-text check on the judge's reply failed; nothing was written to $out" 1
 if [ -n "$enc_hits" ]; then
   printf '%s\n' "$enc_hits" >&2
-  held="${final_log%.log}.reply.json"; restore="${out%.json}.held.json"
+  held="$attempt_dir/reply.json"; restore="${out%.json}.held.json"
   # Quoted (printf %q) so a path with a space or a quote runs as printed.
   restore_cmd="$(printf '%q ' "$here/check-verdict.sh" "$restore" --rubric "$rubric" --labels "$labels" \
     --eval-id "$eval_id" --run-id "$run_id" --rubric-version "$version")"; restore_cmd="${restore_cmd% }"
