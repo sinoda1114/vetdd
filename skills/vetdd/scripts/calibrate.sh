@@ -67,10 +67,10 @@ vetdd_is_slice_id "$slice" || die "invalid slice id: $slice"
 shift 2
 top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git working tree"
 top="$(cd "$top" && pwd -P)"
-# evidence.sh refuses an abandoned slice (worktree.sh abandon) with exit 2: refused here, before anything
+# evidence.sh refuses an abandoned slice (lib/common.sh) with exit 2: refused here, before anything
 # is parked. restore still runs, so an interrupted calibration can always be put back.
 [ "$cmd" = restore ] || ! vetdd_abandoned "$top" "$slice" \
-  || die "slice $slice is abandoned (.vetdd/evidence/$slice/abandoned, worktree.sh abandon); record its redesign under a new slice id"
+  || die "slice $slice is abandoned (.vetdd/evidence/$slice/abandoned): an older vetdd wrote that mark, and nothing writes it now; record its redesign under a new slice id, or remove the mark to record more runs of it"
 gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" && [ -n "$gitdir" ] || die "cannot locate the git dir"
 state="$gitdir/vetdd-calib/$slice"
 # The restore command (recovery after an interruption) keeps any content it replaces here.

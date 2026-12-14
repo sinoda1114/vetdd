@@ -421,3 +421,13 @@ v1" ]
   grep -q 'mktemp "\$dir/meta.json' "$SCRIPTS/evidence.sh"
   run ! grep -q 'tmp\.\$\$' "$SCRIPTS/evidence.sh"
 }
+
+@test "a slice marked abandoned is refused with advice that works without the removed worktree.sh" {
+  record_good_slice s1 >/dev/null 2>&1
+  printf '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  run ev s1 after -- sh test.sh
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"slice s1 is abandoned"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"older vetdd"*"remove the mark"* ]] || { echo "$output"; false; }
+  [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
+}

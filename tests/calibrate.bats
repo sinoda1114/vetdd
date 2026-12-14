@@ -956,3 +956,13 @@ lock_path() { printf '%s/vetdd-calib/.lock' "$(git rev-parse --git-dir)"; }
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(cat sub/keep.txt)" = keep ]
 }
+
+@test "a slice marked abandoned is refused with advice that works without the removed worktree.sh" {
+  mkdir -p .vetdd/evidence/s1
+  printf '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  run cal unfix s1 --file value.txt --seam unit --oracle-version 1 --oracle-file test.sh -- sh test.sh
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"slice s1 is abandoned"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"older vetdd"*"remove the mark"* ]] || { echo "$output"; false; }
+  [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
+}

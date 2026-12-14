@@ -141,7 +141,7 @@ vetdd_stryker_mutates() { printf '%s' "$1" | LC_ALL=C grep -Eq -- "$VETDD_STRYKE
 vetdd_abandoned() { [ -e "$1/.vetdd/evidence/$2/abandoned" ] || [ -L "$1/.vetdd/evidence/$2/abandoned" ]; }
 
 # VETDD_ABANDONED_JQ: over the mark slurped (jq -s) with --arg slice, "<cause>" or "<cause>, replaced by
-# <id>" when it is exactly what worktree.sh abandon writes, else an error.
+# <id>" when it is exactly what worktree.sh abandon wrote, else an error.
 VETDD_ABANDONED_JQ='
   def sid: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$");
   if length == 1 and (.[0] | type) == "object"

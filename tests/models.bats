@@ -86,7 +86,15 @@ m() { "$SCRIPTS/models.sh" "$@"; }
   [[ "$output" == *"unknown role: arena-runner"* ]] || { echo "$output"; false; }
   run m --list
   [ "$status" -eq 0 ]
-  [[ "$output" != *arena* ]] || { echo "$output"; false; }
+  # The role is the first column; a model may still carry arena in its name.
+  [ -z "$(printf '%s\n' "$output" | awk '$1 == "arena-runner"')" ] || { echo "$output"; false; }
+}
+
+@test "--list passes with a model whose name holds arena: only the role column is checked" {
+  VETDD_MODEL_JUDGE=arena/gpt-6.2-sol run m --list
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"arena/gpt-6.2-sol"* ]] || { echo "$output"; false; }
+  [ -z "$(printf '%s\n' "$output" | awk '$1 == "arena-runner"')" ] || { echo "$output"; false; }
 }
 
 @test "author-side roles must be Claude models, so the judge family stays separate" {

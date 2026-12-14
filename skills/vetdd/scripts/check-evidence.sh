@@ -114,10 +114,10 @@
 #               tripwire, not a boundary: a copy and its sha256 both rewritten by hand pass it.
 # Abandoned: a slice marked abandoned (.vetdd/evidence/<slice>/abandoned, the mark worktree.sh abandon
 #         wrote before the parallel shapes were removed on 2026-12-10: a stall, a conflict, or a lane that
-#         lost) is not delivered: rules 1-10 and 12
-#         are not asked of it, and it is not a failure; with cause stall, rule 11 still is (its handovers are
-#         the redesign's record). A mark that is not what worktree.sh abandon writes (one JSON object with
-#         cause, recorded_at, and an optional replaced_by; a regular file) fails the slice.
+#         lost) is not delivered: rules 1-10 and 12 are not asked of it, and it is not a failure; with
+#         cause stall, rule 11 still is (its handovers are the redesign's record). A mark that is not what
+#         worktree.sh abandon wrote (one JSON object with cause, recorded_at, and an optional replaced_by;
+#         a regular file) fails the slice.
 # Output: "<slice>: OK" or one "<slice>: FAIL (<rule>: <reason>)" line per failing rule, then one
 #         "<slice>: WARN (9c|10b|10c|11: <reason>)" line per warning (advice for the reply's Attention section;
 #         it holds no recorded text). An abandoned slice gets "<slice>: ABANDONED (<cause>[, replaced by
@@ -999,8 +999,8 @@ check_test_reports() {
   fi
 }
 
-# The mark of an abandoned slice (worktree.sh abandon): "<cause>[, replaced by <id>]" on stdout, or a
-# return of 1 when it is not what worktree.sh abandon writes (a link, not a regular file, not that JSON).
+# The mark of an abandoned slice (lib/common.sh): "<cause>[, replaced by <id>]" on stdout, or a
+# return of 1 when it is not what worktree.sh abandon wrote (a link, not a regular file, not that JSON).
 abandoned_mark() {
   local rel=".vetdd/evidence/$1/abandoned"
   vetdd_inside_repo "$root" "$rel" && [ -f "$root/$rel" ] && [ ! -L "$root/$rel" ] || return 1
@@ -1011,8 +1011,8 @@ abandoned_mark() {
 # record of the redesign).
 check_abandoned() {
   local slice="$1" meta="$evidence_dir/$1/meta.json"
-  # worktree.sh abandon marks only a slice with evidence: a mark alone was not written by it.
-  [ -f "$meta" ] && [ ! -L "$meta" ] || { echo "schema: no meta.json for this slice (worktree.sh abandon marks only a slice with evidence)"; return; }
+  # worktree.sh abandon marked only a slice with evidence: a mark alone was not written by it.
+  [ -f "$meta" ] && [ ! -L "$meta" ] || { echo "schema: no meta.json for this slice (an abandoned mark was only ever written beside evidence)"; return; }
   case "$2" in stall|"stall, "*) ;; *) return 0 ;; esac
   check_stall "$slice" "$meta"
 }
@@ -1028,7 +1028,7 @@ for slice in "${slices[@]}"; do
       out="$(check_abandoned "$slice" "$mark")"
     else
       mark=""
-      out="abandoned: .vetdd/evidence/$slice/abandoned is not a mark worktree.sh abandon writes (a regular file holding one JSON object: cause stall, conflict, or lost, recorded_at a UTC time, and an optional replaced_by naming another slice); remove it and mark the slice again with worktree.sh abandon"
+      out="abandoned: .vetdd/evidence/$slice/abandoned is not an abandoned mark as an older vetdd wrote it (a regular file holding one JSON object: cause stall, conflict, or lost, recorded_at a UTC time, and an optional replaced_by naming another slice); nothing writes the mark now, so remove it, and record the slice's redesign under a new slice id if it was given up"
     fi
   else
     out="$(check_slice "$slice")"

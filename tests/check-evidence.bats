@@ -1057,3 +1057,22 @@ slip_slice() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"8: oracle version 2 has no recorded reason"* ]]
 }
+
+@test "a malformed abandoned mark fails the slice with advice that works without the removed worktree.sh" {
+  record_good_slice s1
+  printf 'not json\n' > .vetdd/evidence/s1/abandoned
+  run check s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == "s1: FAIL (abandoned: "* ]] || { echo "$output"; false; }
+  [[ "$output" == *"older vetdd"*"remove it"* ]] || { echo "$output"; false; }
+  [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
+}
+
+@test "a slice with an abandoned mark but no evidence fails without naming the removed worktree.sh" {
+  mkdir -p .vetdd/evidence/s1
+  printf '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  run check s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"no meta.json for this slice"* ]] || { echo "$output"; false; }
+  [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
+}

@@ -58,7 +58,7 @@
 # check-blind could not run); 2 usage error, a binary file in the diff not named with --allow-binary
 # (git's base85 text of a binary file passes the blind and secret checks unseen), or an untracked new
 # file not named with --include-new, a --verify-artifacts path or file refused, or a slice marked
-# abandoned (.vetdd/evidence/<slice>/abandoned, worktree.sh abandon: it is not delivered) (nothing is
+# abandoned (.vetdd/evidence/<slice>/abandoned, lib/common.sh: it is not delivered) (nothing is
 # written in each case);
 # 4 the result is not blind
 # (check-blind.sh's hits are printed; <dir> is left to inspect, readable by the user only).
@@ -144,7 +144,7 @@ for s in "${slices[@]}"; do
   [ -f "$root/.vetdd/evidence/$s/meta.json" ] && [ ! -L "$root/.vetdd/evidence/$s/meta.json" ] \
     || die "no evidence for slice $s"
   ! vetdd_abandoned "$root" "$s" \
-    || die "slice $s is abandoned (.vetdd/evidence/$s/abandoned, worktree.sh abandon): it is not delivered, so leave it out of the layout"
+    || die "slice $s is abandoned (.vetdd/evidence/$s/abandoned): it is not delivered, so leave it out of the layout; an older vetdd wrote that mark, and nothing writes it now, so remove the mark if the slice is delivered after all"
 done
 
 # Where --out really is: the deepest existing ancestor resolved physically, the rest as written.
@@ -510,14 +510,14 @@ for s in "${slices[@]}"; do
 done
 
 # Absolute paths of this machine never go to the judge: each spelling of a worktree that the removed
-# worktree.sh made (<root>.vetdd-wt/<slice>) and of the repository's path (and of the main repository's, when built in
-# a linked worktree), then of the user's home directory, each also JSON-escaped and percent-encoded (a
-# file:// URL: only what a URL must encode, as Node's pathToFileURL does, or everything but the
-# unreserved characters), only as a whole path: after file://, after a character that is not part of a
-# path, or right after a color code (ESC[...m, raw or JSON-escaped), an escaped newline or tab (\n,
-# \r, \t), a one-letter option (-I, -L), or the - of a removed line of the diff; followed by /, the
-# end, a period that ends a sentence, or a character that is not part of a name. A longer path that
-# only contains it (/mnt<root>) is kept.
+# worktree.sh made (<root>.vetdd-wt/<slice>) and of the repository's path (and of the main
+# repository's, when built in a linked worktree), then of the user's home directory, each also
+# JSON-escaped and percent-encoded (a file:// URL: only what a URL must encode, as Node's
+# pathToFileURL does, or everything but the unreserved characters), only as a whole path: after
+# file://, after a character that is not part of a path, or right after a color code (ESC[...m, raw
+# or JSON-escaped), an escaped newline or tab (\n, \r, \t), a one-letter option (-I, -L), or the -
+# of a removed line of the diff; followed by /, the end, a period that ends a sentence, or a
+# character that is not part of a name. A longer path that only contains it (/mnt<root>) is kept.
 home_phys="$(cd -P -- "${HOME:-/}" 2>/dev/null && pwd -P)" || home_phys=""
 case "$home_phys" in /private/*) home_short="${home_phys#/private}" ;; *) home_short="" ;; esac
 home_log="${HOME:-}"; home_log="${home_log%/}"
