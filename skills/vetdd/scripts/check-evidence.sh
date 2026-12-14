@@ -117,7 +117,10 @@
 #         lost) is not delivered: rules 1-10 and 12 are not asked of it, and it is not a failure; with
 #         cause stall, rule 11 still is (its handovers are the redesign's record). A mark that is not what
 #         worktree.sh abandon wrote (one JSON object with cause, recorded_at, and an optional replaced_by;
-#         a regular file) fails the slice.
+#         a regular file) fails the slice, and so does a slice directory that is a link or leads outside
+#         .vetdd/evidence/ (its mark is not read). For a mark that cannot stand, stderr lists what to do
+#         at the repository's root: rewrite the mark, or set the slice aside in .vetdd/archive/, which
+#         the tree hash leaves out and nothing checks (modes/test.md, "Abandoned slices").
 # Output: "<slice>: OK" or one "<slice>: FAIL (<rule>: <reason>)" line per failing rule, then one
 #         "<slice>: WARN (9c|10b|10c|11: <reason>)" line per warning (advice for the reply's Attention section;
 #         it holds no recorded text). An abandoned slice gets "<slice>: ABANDONED (<cause>[, replaced by
@@ -999,6 +1002,15 @@ check_test_reports() {
   fi
 }
 
+# slice_dir_safe <slice>: true when .vetdd/evidence/<slice> really is that directory of this
+# repository (no link on the way), so advice to remove or rewrite a file in it changes nothing else.
+slice_dir_safe() {
+  local d
+  [ ! -L "$evidence_dir/$1" ] || return 1
+  d="$(CDPATH='' cd -P -- "$evidence_dir/$1" 2>/dev/null && pwd -P)" || return 1
+  [ "$d" = "$root/.vetdd/evidence/$1" ]
+}
+
 # The mark of an abandoned slice (lib/common.sh): "<cause>[, replaced by <id>]" on stdout, or a
 # return of 1 when it is not what worktree.sh abandon wrote (a link, not a regular file, not that JSON).
 abandoned_mark() {
@@ -1012,9 +1024,27 @@ abandoned_mark() {
 check_abandoned() {
   local slice="$1" meta="$evidence_dir/$1/meta.json"
   # worktree.sh abandon marked only a slice with evidence: a mark alone was not written by it.
-  [ -f "$meta" ] && [ ! -L "$meta" ] || { echo "schema: no meta.json for this slice (an abandoned mark was only ever written beside evidence); run mkdir -p .vetdd/archive, then mv .vetdd/evidence/$slice .vetdd/archive/$slice (a new name there, if that one is taken), a place the tree hash leaves out, and it is no longer checked"; return; }
+  [ -f "$meta" ] && [ ! -L "$meta" ] || { echo "schema: no meta.json for this slice (an abandoned mark was only ever written beside evidence)"; return; }
   case "$2" in stall|"stall, "*) ;; *) return 0 ;; esac
   check_stall "$slice" "$meta"
+}
+
+# abandoned_advice <slice> <0|1|link>: what can be done about a mark that cannot stand, on stderr,
+# with the commands to run at the root of the repository checked (modes/test.md, "Abandoned slices",
+# says more). 1 offers to rewrite or remove the mark, 0 (no evidence beside it) only to set the slice
+# aside; link offers no command, since the slice's directory leads elsewhere.
+abandoned_advice() {
+  if [ "$2" = link ]; then
+    printf 'check-evidence.sh: %s: vetdd neither reads nor changes a mark there; check that path by hand. See modes/test.md, "Abandoned slices".\n' "$1" >&2
+    return
+  fi
+  {
+    printf 'check-evidence.sh: %s: an older vetdd wrote this mark; nothing writes it now. In %s, either:\n' "$1" "$root"
+    [ "$2" -eq 0 ] || printf '  - keep it given up: rm .vetdd/evidence/%s/abandoned, then write it again as a regular file, with its real cause (stall, conflict, or lost): %s\n' "$1" '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}'
+    printf '  - set it aside, no longer checked at all (rule 11 included): mkdir -p .vetdd/archive && mv .vetdd/evidence/%s .vetdd/archive/%s (another name if that one is taken)\n' "$1" "$1"
+    [ "$2" -eq 0 ] || printf '  - deliver it after all: rm .vetdd/evidence/%s/abandoned (it is then checked under every rule)\n' "$1"
+    printf 'See modes/test.md, "Abandoned slices".\n'
+  } | vetdd_printable >&2
 }
 
 failed=0
@@ -1022,13 +1052,19 @@ for slice in "${slices[@]}"; do
   # A name that is not a slice id (a stray directory, possibly holding control characters or
   # newlines) is never printed as given.
   if vetdd_is_slice_id "$slice"; then shown="$slice"; else shown="<invalid slice name>"; fi
-  mark=""
-  if vetdd_is_slice_id "$slice" && vetdd_abandoned "$root" "$slice"; then
+  mark=""; advice=""
+  if vetdd_is_slice_id "$slice" && vetdd_abandoned "$root" "$slice" && ! slice_dir_safe "$slice"; then
+    # Advice to remove or rewrite a file there could change one outside the repository.
+    out="abandoned: .vetdd/evidence/$slice is a link or leads outside .vetdd/evidence/$slice, so its mark is not read"
+    advice=link
+  elif vetdd_is_slice_id "$slice" && vetdd_abandoned "$root" "$slice"; then
     if mark="$(abandoned_mark "$slice")" && [ -n "$mark" ]; then
       out="$(check_abandoned "$slice" "$mark")"
+      [ -f "$evidence_dir/$slice/meta.json" ] && [ ! -L "$evidence_dir/$slice/meta.json" ] || advice=0
     else
       mark=""
-      out="abandoned: .vetdd/evidence/$slice/abandoned is not an abandoned mark as an older vetdd wrote it (a regular file holding one JSON object: cause stall, conflict, or lost, recorded_at a UTC time, and an optional replaced_by naming another slice); nothing writes the mark now. To keep the slice given up, remove the mark (rm removes a link itself, not what it points to) and write it again as a regular file in that form with its real cause, e.g. {\"cause\":\"lost\",\"recorded_at\":\"2026-12-01T00:00:00Z\"}; or run mkdir -p .vetdd/archive, then mv .vetdd/evidence/$slice .vetdd/archive/$slice (when .vetdd/archive/$slice already exists, mv puts the slice inside it: pick a new name), a place the tree hash leaves out (a tracked place such as archive/ would change every slice's tree), and the slice is then no longer checked at all, rule 11's handovers of a stall included. Removing the mark alone puts the slice back under every rule; remove it only if the slice is delivered after all"
+      out="abandoned: .vetdd/evidence/$slice/abandoned is not a well-formed abandoned mark"
+      advice=1
     fi
   else
     out="$(check_slice "$slice")"
@@ -1046,6 +1082,7 @@ for slice in "${slices[@]}"; do
     shown_problems="$(printf '%s\n' "$problems" | vetdd_printable)"
     [ -n "$shown_problems" ] || shown_problems="a problem that could not be displayed"
     printf '%s\n' "$shown_problems" | while IFS= read -r line; do echo "$shown: FAIL ($line)"; done
+    [ -z "$advice" ] || abandoned_advice "$slice" "$advice"
   fi
   # Warnings never change the exit code. The display filter runs on them too.
   if [ -n "$warns" ]; then

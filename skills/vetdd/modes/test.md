@@ -138,6 +138,16 @@ Read the refactorer's diff yourself. Reject any change that alters an assertion,
 
 5. Reply in `references/reply-format.md`.
 
+## Abandoned slices
+
+A slice an older vetdd gave up (a stall, a conflict, a lane that lost) holds a mark, `.vetdd/evidence/<slice>/abandoned`: one JSON object, `{"cause": "stall"|"conflict"|"lost", "recorded_at": "<UTC time ending in Z>"}`, with an optional `"replaced_by": "<slice id>"`, in a regular file. Nothing writes the mark now; `check-evidence.sh` still reads it and reports the slice `ABANDONED`, not a failure (with cause `stall`, rule 11 still checks its handovers). `evidence.sh`, `calibrate.sh`, and `judge-layout.sh` refuse the slice. When `check-evidence.sh` cannot accept a mark, it prints the commands to run at the root of the repository it checked (the path is in the message, which `--repo` may make another directory than the current one):
+
+- Keep the slice given up: `rm` the mark and write it again as a regular file in that form, with its real cause. `rm` removes a link itself, not what it points to.
+- Set the slice aside: `mkdir -p .vetdd/archive && mv .vetdd/evidence/<slice> .vetdd/archive/<slice>`. `.vetdd/` is outside the tree the evidence records, so other slices keep their tree; a tracked place such as `archive/` would change it and fail them on rule 5. If `.vetdd/archive/<slice>` already exists, `mv` puts the slice inside it, so pick another name. A slice set aside is not checked at all, rule 11 included; `check-evidence.sh` with no slice id no longer finds it.
+- Deliver the slice after all: remove the mark. The slice is then checked under every rule, like any other; one with only a `before` run fails rule 5.
+
+Removing the mark alone does not keep a slice given up. When `.vetdd/evidence/<slice>` is a link or leads outside the repository's `.vetdd/evidence/`, the mark is not read and no command is offered: check that path by hand, since a command run there would change files elsewhere.
+
 ## Traps this mode guards against
 
 - Reading the code to form a theory before a red command exists. If you catch yourself doing this, stop and go to step 2.

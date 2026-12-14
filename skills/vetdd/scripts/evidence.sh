@@ -132,7 +132,7 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git rep
 root="$(cd "$root" && pwd -P)"
 # A slice marked abandoned (by an older vetdd, lib/common.sh) takes no more runs: its redesign has its own id.
 ! vetdd_abandoned "$root" "$slice" \
-  || die "slice $slice is abandoned (.vetdd/evidence/$slice/abandoned): an older vetdd wrote that mark, and nothing writes it now; record its redesign under a new slice id, or remove the mark to record more runs of it"
+  || die "slice $slice is abandoned (.vetdd/evidence/$slice/abandoned): an older vetdd wrote that mark, and nothing writes it now; record its redesign under a new slice id, or remove the mark to record more runs of it (the slice is then checked under every rule again; modes/test.md, \"Abandoned slices\")"
 prefix="$(git rev-parse --show-prefix)"
 cwd_rel="${prefix%/}"; [ -n "$cwd_rel" ] || cwd_rel="."
 
@@ -263,7 +263,7 @@ vetdd_slice_lock "$slice" || die "$VETDD_SLICE_LOCK_ERR"
 trap 'vetdd_slice_unlock' EXIT
 # Again under the lock (the removed worktree.sh abandon took it too): a mark written since the first look counts.
 ! vetdd_abandoned "$root" "$slice" \
-  || die "slice $slice is abandoned (.vetdd/evidence/$slice/abandoned): an older vetdd wrote that mark, and nothing writes it now; record its redesign under a new slice id, or remove the mark to record more runs of it"
+  || die "slice $slice is abandoned (.vetdd/evidence/$slice/abandoned): an older vetdd wrote that mark, and nothing writes it now; record its redesign under a new slice id, or remove the mark to record more runs of it (the slice is then checked under every rule again; modes/test.md, \"Abandoned slices\")"
 mkdir -p "$dir/runs" || die "cannot create $dir"
 if [ ! -f "$meta" ]; then
   # The skeleton every writer starts a slice with, under a name nobody can predict, then renamed.

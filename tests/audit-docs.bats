@@ -113,14 +113,52 @@ VERIFY="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [ "$found" -eq 1 ]
 }
 
-# runs_check_blind <file>: true when a line that is not a comment runs check-blind.sh: the word that
-# names it (a path or the bare name, quoted or not: "$here/check-blind.sh", "$dir"/check-blind.sh,
-# 'check-blind.sh') stands where a command starts: the line's start, a subshell's ( at the start, or
-# after ;, &, |, $(, or a backquote, optionally after bash, sh, exec, or command. A message that
-# only names it ("could not run check-blind.sh") is not a call.
+# runs_check_blind <file>: true when a line runs check-blind.sh: a word that names it (a path or the
+# bare name, quoted or not) stands where a command starts. The line is read as the shell splits it:
+# quotes group a word, and ; & | ( ` inside them are text, so a message that names the script is not a
+# call. A command starts at the line's start, after an unquoted ; & | ( or backquote, inside $( (in
+# double quotes too), and after an assignment or a word such as if, !, then, while, do, or bash. A #
+# that starts a word ends the line.
 runs_check_blind() {
-  grep -vE '^[[:space:]]*#' "$1" \
-    | grep -qE '(^[[:space:]]*\(?|[;&|`]|\$\()[[:space:]]*((bash|sh|exec|command)[[:space:]]+)?["'"'"']?[^[:space:];&|()"'"'"']*["'"'"']?[^[:space:];&|()"'"'"']*check-blind\.sh["'"'"']?([[:space:];&|)]|$)'
+  awk '
+    function word_done() {
+      if (w == "" && !quoted) return
+      if (cmd) {
+        if (w ~ /(^|\/)check-blind\.sh$/) { found = 1 }
+        cmd = (w ~ /^(if|then|else|elif|while|until|do|!|time|exec|command|nohup|env|bash|sh|\{)$/ || w ~ /^[A-Za-z_][A-Za-z0-9_]*=/)
+      }
+      w = ""; quoted = 0
+    }
+    BEGIN { sq = sprintf("%c", 39) }
+    {
+      n = length($0); i = 1; inq = ""; depth = 0; w = ""; quoted = 0; cmd = 1
+      while (i <= n) {
+        c = substr($0, i, 1)
+        if (inq == sq) { if (c == sq) inq = ""; else w = w c; i++; continue }
+        if (inq == "\"") {
+          if (c == "\\") { w = w substr($0, i + 1, 1); i += 2; continue }
+          if (c == "\"") { inq = ""; i++; continue }
+          if (c == "$" && substr($0, i + 1, 1) == "(") { stack[++depth] = "\""; inq = ""; w = ""; quoted = 0; cmd = 1; i += 2; continue }
+          w = w c; i++; continue
+        }
+        if (c == "#" && w == "" && !quoted) break
+        if (c == "\\") { w = w substr($0, i + 1, 1); i += 2; continue }
+        if (c == sq || c == "\"") { inq = c; quoted = 1; i++; continue }
+        if (c == "$" && substr($0, i + 1, 1) == "(") { word_done(); stack[++depth] = ""; cmd = 1; i += 2; continue }
+        if (c == " " || c == "\t") { word_done(); i++; continue }
+        if (c == ";" || c == "&" || c == "|" || c == "(" || c == "`") { word_done(); cmd = 1; i++; continue }
+        if (c == ")") {
+          word_done(); cmd = 0
+          if (depth > 0) { inq = stack[depth--] }
+          i++; continue
+        }
+        w = w c; i++
+      }
+      if (inq == "") word_done()
+      if (found) exit
+    }
+    END { exit !found }
+  ' "$1"
 }
 
 @test "runs_check_blind finds each way of running check-blind.sh, and not a comment or a message" {
@@ -137,6 +175,10 @@ runs_check_blind() {
   printf 'die "the layout is not blind (check-blind.sh above)"\n' > "$d/i.sh"
   printf 'true && "$here"/check-blind.sh "$1" | cat\n' > "$d/j.sh"
   printf '%s\n' "out=\$('check-blind.sh' \"\$1\")" > "$d/k.sh"
+  printf '%s\n' 'if ! "$here/check-blind.sh" "$1"; then' > "$d/l.sh"
+  printf '%s\n' 'die "validation failed; check-blind.sh could not run"' > "$d/m.sh"
+  printf '%s\n' 'while "$here"/check-blind.sh "$1"; do :; done' > "$d/n.sh"
+  printf '%s\n' 'echo ok # then check-blind.sh "$1"' > "$d/o.sh"
   runs_check_blind "$d/a.sh"
   runs_check_blind "$d/b.sh"
   runs_check_blind "$d/c.sh"
@@ -148,6 +190,10 @@ runs_check_blind() {
   ! runs_check_blind "$d/i.sh" || false
   runs_check_blind "$d/j.sh"
   runs_check_blind "$d/k.sh"
+  runs_check_blind "$d/l.sh"
+  ! runs_check_blind "$d/m.sh" || false
+  runs_check_blind "$d/n.sh"
+  ! runs_check_blind "$d/o.sh" || false
 }
 
 @test "check-blind.sh's header names every script that runs it" {
@@ -159,8 +205,10 @@ runs_check_blind() {
     found="$found $name"
     head -3 "$scripts/check-blind.sh" | grep -q "$name" || { echo "check-blind.sh's header does not name $name"; false; }
   done
-  # The callers known today are found, so the loop above did not pass on nothing.
-  [ "$found" = " judge-layout.sh judge.sh sanitize-candidates.sh" ] || { echo "found:$found"; false; }
+  # The callers known today are found, so the loop above did not pass on nothing (in any order).
+  for name in judge-layout.sh judge.sh sanitize-candidates.sh; do
+    printf '%s\n' $found | grep -qxF "$name" || { echo "$name not found:$found"; false; }
+  done
 }
 
 @test "lib/blind-words.sh says the evaluation words are the candidate profile's, as check-blind.sh uses them" {

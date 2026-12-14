@@ -963,6 +963,6 @@ lock_path() { printf '%s/vetdd-calib/.lock' "$(git rev-parse --git-dir)"; }
   run cal unfix s1 --file value.txt --seam unit --oracle-version 1 --oracle-file test.sh -- sh test.sh
   [ "$status" -eq 2 ] || { echo "$output"; false; }
   [[ "$output" == *"slice s1 is abandoned"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"older vetdd"*"remove the mark"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"older vetdd"*"remove the mark"*"checked under every rule"* ]] || { echo "$output"; false; }
   [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
 }

@@ -1058,19 +1058,47 @@ slip_slice() {
   [[ "$output" == *"8: oracle version 2 has no recorded reason"* ]]
 }
 
-@test "a malformed abandoned mark fails the slice with advice that works without the removed worktree.sh" {
+# has_line <line>: the output of the last run holds this exact line.
+has_line() { printf '%s\n' "$output" | grep -qxF -- "$1" || { echo "no line: $1"; echo "$output"; false; }; }
+
+@test "a malformed abandoned mark fails the slice: a one-line headline, then each option on its own line" {
   record_good_slice s1
   printf 'not json\n' > .vetdd/evidence/s1/abandoned
   run check s1
   [ "$status" -eq 1 ] || { echo "$output"; false; }
-  [[ "$output" == "s1: FAIL (abandoned: "* ]] || { echo "$output"; false; }
-  [[ "$output" == *"older vetdd"* ]] || { echo "$output"; false; }
-  # Removing the mark alone would put the slice back under the rules: the advice keeps it given up.
-  # First: rewrite the mark in its form; then: move the slice to .vetdd/archive/, outside the tree hash.
-  [[ "$output" == *"remove the mark"*"write it again as a regular file in that form"*'{"cause":"lost","recorded_at":"'* ]] || { echo "$output"; false; }
-  [[ "$output" == *"mkdir -p .vetdd/archive, then mv .vetdd/evidence/s1 .vetdd/archive/s1"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"no longer checked"*"rule 11"* ]] || { echo "$output"; false; }
+  local top; top="$(pwd -P)"
+  has_line "s1: FAIL (abandoned: .vetdd/evidence/s1/abandoned is not a well-formed abandoned mark)"
+  has_line "check-evidence.sh: s1: an older vetdd wrote this mark; nothing writes it now. In $top, either:"
+  # Removing the mark alone puts the slice back under every rule: the first two options keep it given up.
+  has_line '  - keep it given up: rm .vetdd/evidence/s1/abandoned, then write it again as a regular file, with its real cause (stall, conflict, or lost): {"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}'
+  has_line "  - set it aside, no longer checked at all (rule 11 included): mkdir -p .vetdd/archive && mv .vetdd/evidence/s1 .vetdd/archive/s1 (another name if that one is taken)"
+  has_line "  - deliver it after all: rm .vetdd/evidence/s1/abandoned (it is then checked under every rule)"
+  has_line 'See modes/test.md, "Abandoned slices".'
   [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
+}
+
+@test "the advice names the root of the repository checked, when check-evidence.sh runs elsewhere with --repo" {
+  record_good_slice s1
+  printf 'not json\n' > .vetdd/evidence/s1/abandoned
+  local top; top="$(pwd -P)"
+  cd "$BATS_TEST_TMPDIR"
+  run check --repo "$REPO" s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  has_line "check-evidence.sh: s1: an older vetdd wrote this mark; nothing writes it now. In $top, either:"
+}
+
+@test "a slice directory that leads outside .vetdd/evidence/ gets no advice to remove or rewrite the mark there" {
+  local away="$BATS_TEST_TMPDIR/away"
+  mkdir -p "$away" .vetdd/evidence
+  printf 'not json\n' > "$away/abandoned"
+  printf '{}\n' > "$away/meta.json"
+  ln -s "$away" .vetdd/evidence/s1
+  run check s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  has_line "s1: FAIL (abandoned: .vetdd/evidence/s1 is a link or leads outside .vetdd/evidence/s1, so its mark is not read)"
+  [[ "$output" == *"check that path by hand"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"rm "* && "$output" != *"write it again"* && "$output" != *"mv "* ]] || { echo "$output"; false; }
+  [ "$(cat "$away/abandoned")" = "not json" ]
 }
 
 @test "a given-up slice with a malformed mark: removing the mark alone fails it; a mended mark or a move to .vetdd/archive/ keeps it given up" {
@@ -1117,7 +1145,9 @@ slip_slice() {
   ln -s "$BATS_TEST_TMPDIR/target" .vetdd/evidence/s1/abandoned
   run check
   [ "$status" -eq 1 ] || { echo "$output"; false; }
-  [[ "$output" == *"s1: FAIL (abandoned: "*"remove the mark (rm removes a link itself, not what it points to)"*"write it again as a regular file"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"s1: FAIL (abandoned: "* ]] || { echo "$output"; false; }
+  # rm removes a link itself, not what it points to: the advice is safe for a linked mark too.
+  [[ "$output" == *"keep it given up: rm .vetdd/evidence/s1/abandoned, then write it again as a regular file"* ]] || { echo "$output"; false; }
   # Following the advice: rm, then a new regular file. The link's target is untouched.
   rm .vetdd/evidence/s1/abandoned
   printf '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
@@ -1146,6 +1176,7 @@ slip_slice() {
   run check s1
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"no meta.json for this slice"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"mkdir -p .vetdd/archive, then mv .vetdd/evidence/s1 .vetdd/archive/s1"*"no longer checked"* ]] || { echo "$output"; false; }
+  has_line "  - set it aside, no longer checked at all (rule 11 included): mkdir -p .vetdd/archive && mv .vetdd/evidence/s1 .vetdd/archive/s1 (another name if that one is taken)"
+  [[ "$output" != *"write it again"* ]] || { echo "$output"; false; }
   [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
 }
