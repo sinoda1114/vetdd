@@ -1067,7 +1067,8 @@ slip_slice() {
   [[ "$output" == *"older vetdd"* ]] || { echo "$output"; false; }
   # Removing the mark alone would put the slice back under the rules: the advice keeps it given up.
   # First: rewrite the mark in its form; then: move the slice to .vetdd/archive/, outside the tree hash.
-  [[ "$output" == *"rewrite the mark in that form"*'{"cause":"lost","recorded_at":"'*"move .vetdd/evidence/s1 to .vetdd/archive/s1"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"remove the mark"*"write it again as a regular file in that form"*'{"cause":"lost","recorded_at":"'* ]] || { echo "$output"; false; }
+  [[ "$output" == *"mkdir -p .vetdd/archive, then mv .vetdd/evidence/s1 .vetdd/archive/s1"* ]] || { echo "$output"; false; }
   [[ "$output" == *"no longer checked"*"rule 11"* ]] || { echo "$output"; false; }
   [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
 }
@@ -1107,12 +1108,44 @@ slip_slice() {
   [ "$output" = "s2: OK" ] || { echo "$output"; false; }
 }
 
+@test "an abandoned mark that is a link: the advice removes the link and writes a regular file, leaving its target as it was" {
+  record_good_slice s2
+  printf '0\n' > value.txt
+  ev s1 before -- sh test.sh
+  printf '42\n' > value.txt
+  printf '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}\n' > "$BATS_TEST_TMPDIR/target"
+  ln -s "$BATS_TEST_TMPDIR/target" .vetdd/evidence/s1/abandoned
+  run check
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"s1: FAIL (abandoned: "*"remove the mark (rm removes a link itself, not what it points to)"*"write it again as a regular file"* ]] || { echo "$output"; false; }
+  # Following the advice: rm, then a new regular file. The link's target is untouched.
+  rm .vetdd/evidence/s1/abandoned
+  printf '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  [ -f .vetdd/evidence/s1/abandoned ] && [ ! -L .vetdd/evidence/s1/abandoned ]
+  [ "$(cat "$BATS_TEST_TMPDIR/target")" = '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}' ]
+  run check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"s1: ABANDONED (lost)"*"s2: OK"* ]] || { echo "$output"; false; }
+}
+
+@test "the advised move to .vetdd/archive/ works when .vetdd/archive/ does not exist yet" {
+  record_good_slice s2
+  mkdir -p .vetdd/evidence/s1
+  printf 'not json\n' > .vetdd/evidence/s1/abandoned
+  [ ! -e .vetdd/archive ]
+  mkdir -p .vetdd/archive && mv .vetdd/evidence/s1 .vetdd/archive/s1
+  [ -f .vetdd/archive/s1/abandoned ]
+  run check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "s2: OK" ] || { echo "$output"; false; }
+}
+
 @test "a slice with an abandoned mark but no evidence fails without naming the removed worktree.sh" {
   mkdir -p .vetdd/evidence/s1
   printf '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
   run check s1
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"no meta.json for this slice"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"move .vetdd/evidence/s1 to .vetdd/archive/s1"*"no longer checked"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"mkdir -p .vetdd/archive, then mv .vetdd/evidence/s1 .vetdd/archive/s1"*"no longer checked"* ]] || { echo "$output"; false; }
   [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
 }

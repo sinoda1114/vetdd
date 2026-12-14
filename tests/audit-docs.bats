@@ -113,10 +113,14 @@ VERIFY="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [ "$found" -eq 1 ]
 }
 
-# runs_check_blind <file>: true when a line that is not a comment runs check-blind.sh (by a path,
-# "$here/check-blind.sh" or "${dir}/check-blind.sh", or by its bare name as a command).
+# runs_check_blind <file>: true when a line that is not a comment runs check-blind.sh: the word that
+# names it (a path or the bare name, quoted or not: "$here/check-blind.sh", "$dir"/check-blind.sh,
+# 'check-blind.sh') stands where a command starts: the line's start, a subshell's ( at the start, or
+# after ;, &, |, $(, or a backquote, optionally after bash, sh, exec, or command. A message that
+# only names it ("could not run check-blind.sh") is not a call.
 runs_check_blind() {
-  grep -vE '^[[:space:]]*#' "$1" | grep -qE '(/|^|[[:space:];&|(])check-blind\.sh([[:space:]"'"'"')]|$)'
+  grep -vE '^[[:space:]]*#' "$1" \
+    | grep -qE '(^[[:space:]]*\(?|[;&|`]|\$\()[[:space:]]*((bash|sh|exec|command)[[:space:]]+)?["'"'"']?[^[:space:];&|()"'"'"']*["'"'"']?[^[:space:];&|()"'"'"']*check-blind\.sh["'"'"']?([[:space:];&|)]|$)'
 }
 
 @test "runs_check_blind finds each way of running check-blind.sh, and not a comment or a message" {
@@ -128,22 +132,35 @@ runs_check_blind() {
   printf '  check-blind.sh "$1" --profile judge\n' > "$d/d.sh"
   printf '# check-blind.sh runs it\n  # "$here/check-blind.sh" "$1"\n' > "$d/e.sh"
   printf 'die "check-blind.sh could not run"\n' > "$d/f.sh"
+  printf 'die "could not run check-blind.sh"\n' > "$d/g.sh"
+  printf '  "check-blind.sh" "$1"\n' > "$d/h.sh"
+  printf 'die "the layout is not blind (check-blind.sh above)"\n' > "$d/i.sh"
+  printf 'true && "$here"/check-blind.sh "$1" | cat\n' > "$d/j.sh"
+  printf '%s\n' "out=\$('check-blind.sh' \"\$1\")" > "$d/k.sh"
   runs_check_blind "$d/a.sh"
   runs_check_blind "$d/b.sh"
   runs_check_blind "$d/c.sh"
   runs_check_blind "$d/d.sh"
   ! runs_check_blind "$d/e.sh" || false
   ! runs_check_blind "$d/f.sh" || false
+  ! runs_check_blind "$d/g.sh" || false
+  runs_check_blind "$d/h.sh"
+  ! runs_check_blind "$d/i.sh" || false
+  runs_check_blind "$d/j.sh"
+  runs_check_blind "$d/k.sh"
 }
 
 @test "check-blind.sh's header names every script that runs it" {
-  local scripts="$BATS_TEST_DIRNAME/../skills/vetdd/scripts" f name
+  local scripts="$BATS_TEST_DIRNAME/../skills/vetdd/scripts" f name found=""
   for f in "$scripts"/*.sh "$scripts"/lib/*.sh; do
     name="${f##*/}"
     [ "$name" != check-blind.sh ] || continue
     runs_check_blind "$f" || continue
+    found="$found $name"
     head -3 "$scripts/check-blind.sh" | grep -q "$name" || { echo "check-blind.sh's header does not name $name"; false; }
   done
+  # The callers known today are found, so the loop above did not pass on nothing.
+  [ "$found" = " judge-layout.sh judge.sh sanitize-candidates.sh" ] || { echo "found:$found"; false; }
 }
 
 @test "lib/blind-words.sh says the evaluation words are the candidate profile's, as check-blind.sh uses them" {
