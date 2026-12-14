@@ -175,7 +175,10 @@ runs_check_blind() {
     "unused name under \`.vetdd/archive/\`" \
     "tracked place" \
     "outside the repository's \`.vetdd/evidence/\`" \
-    "git rev-parse --show-toplevel" \
+    "git -C <dir> rev-parse --show-toplevel" \
+    "\`calibrate.sh\` refuses every command but \`restore\`" \
+    "Before the move, check \`.vetdd/archive\` again" \
+    "\`.vetdd/archive/<name>\` does not exist" \
     "every step of the path" \
     "\`.vetdd\`, \`.vetdd/evidence\`, \`.vetdd/evidence/<slice>\`, the mark, and \`.vetdd/archive\`" \
     "If any of them is a link, stop" \
@@ -185,6 +188,8 @@ runs_check_blind() {
     "another valid slice id"; do
     [[ "$sec" == *"$want"* ]] || { echo "missing: $want"; false; }
   done
+  # A real path printed by cd -P sees only the path it walks: it is no stand-in for [ -L ] on each name.
+  [[ "$sec" != *"cd -P"* ]] || { echo "$sec"; false; }
   # The sample mark is a template, not a cause to copy.
   [[ "$sec" != *'"cause": "lost"'* && "$sec" != *'"cause":"lost"'* ]] || { echo "$sec"; false; }
 }
