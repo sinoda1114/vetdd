@@ -1023,7 +1023,7 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   done
 }
 
-@test "#28: an --allow-secrets glob names paths under c1/artifact/ or c1/evidence/ (c*/ for an arena lane), never the whole layout" {
+@test "#28: an --allow-secrets glob names paths under c1/artifact/ or c1/evidence/ (never c*/), never the whole layout" {
   local v
   for v in '*:email' '*' 'c1/*:email' 'c1/artifact/*:email' 'c1/evidence/**:email' 'artifact/tests/*:email' \
            'c2/artifact/tests/*:email' '**/tests/*:email' 'c1/other/x:email' 'c1/artifact/?*:email' 'c1/artifact/*/*:email' \
@@ -1037,10 +1037,11 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   run JL --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD --allow-secrets 'c1/artifact/tests/*:email' \
     --allow-secrets 'c1/artifact/diff.patch:email' --allow-secrets 'c1/evidence/s1/runs/*:email' s1
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  # c*/ is the --lane form (judge-layout.sh keeps --lane; its arena caller was removed on 2026-12-10): only with --lane, where * would otherwise
-  # reach as deep as it likes into one label's layout.
+  # --lane (the arena form that took c*/) is gone with its caller (removed 2026-12-10): it is an unknown option now.
   run JL --lane --before-close --out "$OUT.2" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD --allow-secrets 'c*/artifact/tests/*:email' s1
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"unknown option: --lane"* ]] || { echo "$output"; false; }
+  [ ! -e "$OUT.2" ]
 }
 
 @test "#36: an --allow-secrets or --allow-words glob naming .claude is renamed with the directory, in the printed command too" {

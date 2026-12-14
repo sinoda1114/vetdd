@@ -3,7 +3,7 @@
 # verify modes, Close), so it is never assembled by hand.
 # Usage: judge-layout.sh --out <dir> --reply <file> --base <git ref> [--allow-secrets <glob>[:<kind>,...]]...
 #                        [--allow-binary <path>]... [--include-new <path>]... [--allow-words <glob>:<word>,...]...
-#                        [--verify-artifacts <path>]... [--before-close] [--lane] <slice-id>...
+#                        [--verify-artifacts <path>]... [--before-close] <slice-id>...
 #   --include-new: a new file (not in HEAD, not ignored, outside .vetdd/) that is not staged with content
 #   (untracked, or only intent-to-add with git add -N) leaves the machine in the diff only when named
 #   here, by its path from the repository root, or when it is one of the slices' oracle files (those go
@@ -13,22 +13,19 @@
 #   .env.example, .env.sample, and .env.template excepted) stops it wherever it would go: a new file of
 #   any kind, an oracle file (ignored or not), or a path the diff from --base changes.
 #   --allow-words: product words a human confirmed (an SDK named after a model's maker), for
-#   check-blind.sh and the printed judge command. variant and baseline are not checked for one
-#   delivered change (winner still is: a reply names the chosen lane, never a winner); --lane (an
-#   arena lane, compared with others) keeps all three.
+#   check-blind.sh and the printed judge command. variant and baseline are not checked for the one
+#   delivered change (winner still is: a reply never names a winner).
 #   --verify-artifacts: verify mode's artifacts (modes/verify.md), a path from the repository root at or
 #   under .vetdd/artifacts/ (a directory or a file; no //, ./, ../, or link on the way): every text file
 #   in it goes to artifact/verify-artifacts/<its path below .vetdd/artifacts/>, with the same
 #   replacement, rename, and checks as the rest. A file that is not text (a screenshot: the judge's blind
 #   check reads text only) stays on the machine and is named on stderr; a link, a file that is not
 #   regular, or a .env file in it stops the build (exit 2, nothing written).
-#   --allow-secrets: the glob names paths of the layout under c1/artifact/ or c1/evidence/ (c*/ only
-#   for an arena lane, --lane, as arena-layout.sh passes it) and starts below them with a literal name
-#   (tests, diff.patch, a slice), so the secret check never stops for the whole layout or a whole half
-#   of it (exit 2 otherwise, nothing written). check-blind's * crosses "/": a c*/ glob can still reach
-#   further into a lane than its text says.
-#   --before-close: check-evidence.sh runs with it (an arena lane, laid out before its Close: the
-#   mutation audit is not due yet), as arena-layout.sh's gate does
+#   --allow-secrets: the glob names paths of the layout under c1/artifact/ or c1/evidence/ and starts
+#   below them with a literal name (tests, diff.patch, a slice), so the secret check never stops for the
+#   whole layout or a whole half of it (exit 2 otherwise, nothing written).
+#   --before-close: check-evidence.sh runs with it (laid out before Close: the mutation audit is not
+#   due yet), as the pre-commit hook does
 #   <dir>/c1/artifact/diff.patch          git diff --no-ext-diff --binary <base> on the working tree, every
 #                                         file not in HEAD outside .vetdd/ included (staged, an oracle
 #                                         file, or untracked and named with --include-new)
@@ -84,7 +81,7 @@ here="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"
 . "$here/lib/tree-hash.sh"  # vetdd_sha256
 vetdd_require_jq judge-layout.sh
 
-out=""; reply=""; base=""; slices=(); allow=(); binaries=(); news=(); ce_opts=(); awords=(); varts=(); lane=0
+out=""; reply=""; base=""; slices=(); allow=(); binaries=(); news=(); ce_opts=(); awords=(); varts=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) [ $# -ge 2 ] || die "--out needs a directory"; out="$2"; shift 2 ;;
@@ -97,13 +94,12 @@ while [ $# -gt 0 ]; do
     --include-new) [ $# -ge 2 ] || die "--include-new needs a repository path"; news+=("$2"); shift 2 ;;
     --verify-artifacts) [ $# -ge 2 ] || die "--verify-artifacts needs a path under .vetdd/artifacts/"; varts+=("$2"); shift 2 ;;
     --before-close) ce_opts=(--before-close); shift ;;
-    --lane) lane=1; shift ;;
     -*) die "unknown option: $(printf '%s' "$1" | vetdd_printable)" ;;
     *) slices+=("$1"); shift ;;
   esac
 done
 [ -n "$out" ] && [ -n "$reply" ] && [ -n "$base" ] && [ ${#slices[@]} -gt 0 ] \
-  || die "usage: judge-layout.sh --out <dir> --reply <file> --base <git ref> [--allow-secrets <glob>[:<kind>,...]]... [--allow-binary <path>]... [--include-new <path>]... [--allow-words <glob>:<word>,...]... [--verify-artifacts <path>]... [--before-close] [--lane] <slice-id>..."
+  || die "usage: judge-layout.sh --out <dir> --reply <file> --base <git ref> [--allow-secrets <glob>[:<kind>,...]]... [--allow-binary <path>]... [--include-new <path>]... [--allow-words <glob>:<word>,...]... [--verify-artifacts <path>]... [--before-close] <slice-id>..."
 [ -f "$reply" ] && [ ! -L "$reply" ] || die "--reply must be a regular file"
 . "$here/lib/secret-patterns.sh"
 . "$here/lib/text.sh"
@@ -114,28 +110,17 @@ for a in ${allow[@]+"${allow[@]}"}; do
   # "/", so "*", "c1/artifact/*", "c1/artifact/?*", or "c1/artifact/*/*" would stop the secret check
   # for all of it.
   g="$a"; case "$a" in *:*) g="${a%:*}" ;; esac
-  # c*/ is the form arena-layout.sh passes to each lane (--lane); for one delivered change its * could
-  # reach anywhere in c1 (c1/artifact/verify-artifacts/x/evidence/...), so only c1/ is taken there.
+  # Only c1/: a c*/ glob's * could reach anywhere in c1 (c1/artifact/verify-artifacts/x/evidence/...).
   case "$g" in
     c1/artifact/?*|c1/evidence/?*) ;;
-    'c*/artifact/'?*|'c*/evidence/'?*) [ "$lane" -eq 1 ] || g="" ;;
     *) g="" ;;
   esac
   first="${g#*/*/}"; first="${first%%/*}"
   case "$first" in ""|*'*'*|*'?'*|*'['*) g="" ;; esac
-  [ -n "$g" ] || die "--allow-secrets $(printf '%s' "$a" | vetdd_printable): the glob must name paths under c1/artifact/ or c1/evidence/ (c*/... only for an arena lane, --lane) and start below them with a literal name, no * ? or [ (e.g. c1/artifact/tests/*:email)"
+  [ -n "$g" ] || die "--allow-secrets $(printf '%s' "$a" | vetdd_printable): the glob must name paths under c1/artifact/ or c1/evidence/ and start below them with a literal name, no * ? or [ (e.g. c1/artifact/tests/*:email)"
 done
-# The .claude rename, also applied to the globs (see below). An arena lane (--lane): arena-layout.sh
-# repeats each glob as given for the judge, and each lane picks its free name on its own, so a glob
-# naming .claude would match in the lane and miss in the judge's copy: write it as the name it is sent
-# under instead.
+# The .claude rename, also applied to the globs (see below).
 RENAME='s{(?:(?<=^-)|(?<![\w.-]))\.claude(?=\\?/|\.(?![\w-])|[^\w.-]|$)}{$ENV{TOK}}g'
-if [ "$lane" -eq 1 ]; then
-  for a in ${allow[@]+"${allow[@]}"} ${awords[@]+"${awords[@]}"}; do
-    [ "$(printf '%s' "$a" | TOK=.agent perl -pe "$RENAME")" = "$a" ] \
-      || die "$(printf '%s' "$a" | vetdd_printable): an arena lane is judged with the glob as given, so name the directory as the lanes send it (.agent/, as their layouts show), not .claude/"
-  done
-fi
 [ ! -e "$out" ] && [ ! -L "$out" ] || die "--out $out exists; give a new directory"
 
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
@@ -145,7 +130,7 @@ root="$(cd "$root" && pwd -P)"
 prefix="$(git rev-parse --show-prefix 2>/dev/null)"; prefix="${prefix%/}"
 logical_root="${PWD%/}"; [ -z "$prefix" ] || logical_root="${logical_root%/"$prefix"}"
 case "$root" in /private/*) short_root="${root#/private}" ;; *) short_root="$root" ;; esac
-# Built in a linked worktree (a swarm unit, an arena lane under review): the main repository's path
+# Built in a linked worktree (a swarm unit): the main repository's path
 # shows in logs too (a linked node_modules, the parent's commands).
 main_root=""; main_short=""
 if gc="$(cd "$root" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)" \
@@ -588,9 +573,8 @@ for a in ${allow_out[@]+"${allow_out[@]}"}; do allow_args+=(--allow-secrets "$a"
 for a in ${awords_out[@]+"${awords_out[@]}"}; do allow_args+=(--allow-words "$a"); done
 blind_rc=0
 # One delivered change: variant and baseline are product words here (--final; winner stays checked),
-# as judge.sh treats a final verdict. An arena lane (--lane) is compared with others, so all three
-# stay checked, as there.
-[ "$lane" -eq 1 ] || allow_args+=(--final)
+# as judge.sh treats a final verdict.
+allow_args+=(--final)
 blind="$("$here/check-blind.sh" "$out" --profile judge ${allow_args[@]+"${allow_args[@]}"} 2>&1)" || blind_rc=$?
 if [ "$blind_rc" -eq 1 ]; then
   printf '%s\n' "$blind" | vetdd_printable >&2
