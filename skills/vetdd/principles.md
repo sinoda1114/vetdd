@@ -1,6 +1,6 @@
 # vetdd principles
 
-Read this file in full at the start of every vetdd task. Cite a principle by its bold name only after reading it here. Each principle states one subject and the constraints that keep it. Operational detail (record formats, scripts, sanitization steps) lives in `modes/*.md` and `parallel/*.md`; those files never relax a principle. When two principles conflict, the earlier one wins, except where the earlier one names the later as its exception.
+Read this file in full at the start of every vetdd task. Cite a principle by its bold name only after reading it here. Each principle states one subject and the constraints that keep it. Operational detail (record formats, scripts, sanitization steps) lives in `modes/*.md` and `references/*.md`; those files never relax a principle. When two principles conflict, the earlier one wins, except where the earlier one names the later as its exception.
 
 The backbone every mode follows: agree on the oracle → build and calibrate it → measure before the change → change → measure after, on the integrated tree.
 

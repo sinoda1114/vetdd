@@ -103,3 +103,31 @@ VERIFY="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [[ "$m" == *'commit them before'* ]] || { echo "$m"; false; }
   [[ "$m" == *'exit 2'*'"the same tree"'* ]] || { echo "$m"; false; }
 }
+
+@test "principles.md points only at doc directories that exist (parallel/ went with the arena on 2026-12-10)" {
+  local skill="$BATS_TEST_DIRNAME/../skills/vetdd" d found=0
+  for d in $(grep -oE '`[a-z-]+/\*\.md`' "$skill/principles.md" | tr -d '`' | sed 's#/\*\.md$##' | sort -u); do
+    found=1
+    [ -d "$skill/$d" ] || { echo "principles.md names $d/*.md, but $d/ is gone"; false; }
+  done
+  [ "$found" -eq 1 ]
+}
+
+@test "check-blind.sh's header names every script that runs it" {
+  local scripts="$BATS_TEST_DIRNAME/../skills/vetdd/scripts" f name
+  for f in "$scripts"/*.sh; do
+    name="${f##*/}"
+    [ "$name" != check-blind.sh ] || continue
+    grep -q '"\$here/check-blind.sh"' "$f" || continue
+    head -3 "$scripts/check-blind.sh" | grep -q "$name" || { echo "check-blind.sh's header does not name $name"; false; }
+  done
+}
+
+@test "lib/blind-words.sh says the evaluation words are the candidate profile's, as check-blind.sh uses them" {
+  local scripts="$BATS_TEST_DIRNAME/../skills/vetdd/scripts"
+  # check-blind.sh reads VETDD_FORBIDDEN_WORDS only for --profile candidate.
+  grep -q 'candidate) base_words="\$VETDD_FORBIDDEN_WORDS ' "$scripts/check-blind.sh"
+  run grep -n "judge's input is still checked against them" "$scripts/lib/blind-words.sh"
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  sed -n '/^# Words that reveal an evaluation/,/^VETDD_FORBIDDEN_WORDS=/p' "$scripts/lib/blind-words.sh" | grep -q 'candidate profile'
+}

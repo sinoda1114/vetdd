@@ -1064,8 +1064,31 @@ slip_slice() {
   run check s1
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == "s1: FAIL (abandoned: "* ]] || { echo "$output"; false; }
-  [[ "$output" == *"older vetdd"*"remove it"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"older vetdd"* ]] || { echo "$output"; false; }
+  # Removing the mark alone would put the slice back under the rules: the advice keeps it given up.
+  [[ "$output" == *"restore the mark from a backup"*"out of .vetdd/evidence/"* ]] || { echo "$output"; false; }
   [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
+}
+
+@test "a given-up slice with a malformed mark: removing the mark alone fails it, moving its directory out passes" {
+  record_good_slice s2
+  printf '0\n' > value.txt
+  ev s1 before -- sh test.sh
+  printf '42\n' > value.txt
+  printf 'not json\n' > .vetdd/evidence/s1/abandoned
+  run check
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"s1: FAIL (abandoned: "* ]] || { echo "$output"; false; }
+  # Removing the mark alone: the slice is checked as delivered, and its lone before run fails it.
+  rm .vetdd/evidence/s1/abandoned
+  run check
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"s1: FAIL (5: no after or integrated run)"* ]] || { echo "$output"; false; }
+  # Moving the slice's directory out of .vetdd/evidence/, as the advice says: the check passes.
+  mv .vetdd/evidence/s1 "$BATS_TEST_TMPDIR/s1-given-up"
+  run check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "s2: OK" ] || { echo "$output"; false; }
 }
 
 @test "a slice with an abandoned mark but no evidence fails without naming the removed worktree.sh" {
@@ -1074,5 +1097,6 @@ slip_slice() {
   run check s1
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"no meta.json for this slice"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"out of .vetdd/evidence/"* ]] || { echo "$output"; false; }
   [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
 }

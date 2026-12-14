@@ -1012,7 +1012,7 @@ abandoned_mark() {
 check_abandoned() {
   local slice="$1" meta="$evidence_dir/$1/meta.json"
   # worktree.sh abandon marked only a slice with evidence: a mark alone was not written by it.
-  [ -f "$meta" ] && [ ! -L "$meta" ] || { echo "schema: no meta.json for this slice (an abandoned mark was only ever written beside evidence)"; return; }
+  [ -f "$meta" ] && [ ! -L "$meta" ] || { echo "schema: no meta.json for this slice (an abandoned mark was only ever written beside evidence); move .vetdd/evidence/$slice out of .vetdd/evidence/"; return; }
   case "$2" in stall|"stall, "*) ;; *) return 0 ;; esac
   check_stall "$slice" "$meta"
 }
@@ -1028,7 +1028,7 @@ for slice in "${slices[@]}"; do
       out="$(check_abandoned "$slice" "$mark")"
     else
       mark=""
-      out="abandoned: .vetdd/evidence/$slice/abandoned is not an abandoned mark as an older vetdd wrote it (a regular file holding one JSON object: cause stall, conflict, or lost, recorded_at a UTC time, and an optional replaced_by naming another slice); nothing writes the mark now, so remove it, and record the slice's redesign under a new slice id if it was given up"
+      out="abandoned: .vetdd/evidence/$slice/abandoned is not an abandoned mark as an older vetdd wrote it (a regular file holding one JSON object: cause stall, conflict, or lost, recorded_at a UTC time, and an optional replaced_by naming another slice); nothing writes the mark now. To keep the slice given up, restore the mark from a backup or move .vetdd/evidence/$slice out of .vetdd/evidence/ (removing the mark alone puts the slice back under every rule); remove the mark only if the slice is delivered after all"
     fi
   else
     out="$(check_slice "$slice")"
