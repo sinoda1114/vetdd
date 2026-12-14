@@ -112,11 +112,16 @@
 #               matches the recorded sha256, as rule 10c checks the mutation report's copy. A run without
 #               the field (an unfix, a plain calibration, evidence from before it) is not asked. A
 #               tripwire, not a boundary: a copy and its sha256 both rewritten by hand pass it.
-# Abandoned: a slice the parent marked abandoned in a swarm or an arena (.vetdd/evidence/<slice>/abandoned,
-#         worktree.sh abandon: a stall, a conflict, or a lane that lost) is not delivered: rules 1-10 and 12
-#         are not asked of it, and it is not a failure; with cause stall, rule 11 still is (its handovers are
-#         the redesign's record). A mark that is not what worktree.sh abandon writes (one JSON object with
-#         cause, recorded_at, and an optional replaced_by; a regular file) fails the slice.
+# Abandoned: a slice marked abandoned (.vetdd/evidence/<slice>/abandoned, the mark worktree.sh abandon
+#         wrote before the parallel shapes were removed on 2026-12-10: a stall, a conflict, or a lane that
+#         lost) is not delivered: rules 1-10 and 12 are not asked of it, and it is not a failure; with
+#         cause stall, rule 11 still is (its handovers are the redesign's record). A mark that is not what
+#         worktree.sh abandon wrote (one JSON object with cause, recorded_at, and an optional replaced_by;
+#         a regular file) fails the slice, and so does a slice with an abandoned mark whose directory is a
+#         link or leads outside the repository's .vetdd/evidence/ (that mark is not read); a slice
+#         directory without a mark is followed by the usual rules (check_slice), link or not. The message
+#         names no command: the mark is fixed by hand, or the slice set aside under .vetdd/archive/,
+#         which the tree hash leaves out and nothing checks, as modes/test.md, "Abandoned slices", says.
 # Output: "<slice>: OK" or one "<slice>: FAIL (<rule>: <reason>)" line per failing rule, then one
 #         "<slice>: WARN (9c|10b|10c|11: <reason>)" line per warning (advice for the reply's Attention section;
 #         it holds no recorded text). An abandoned slice gets "<slice>: ABANDONED (<cause>[, replaced by
@@ -998,8 +1003,18 @@ check_test_reports() {
   fi
 }
 
-# The mark of an abandoned slice (worktree.sh abandon): "<cause>[, replaced by <id>]" on stdout, or a
-# return of 1 when it is not what worktree.sh abandon writes (a link, not a regular file, not that JSON).
+# slice_dir_safe <slice>: true when .vetdd/evidence/<slice> really is that directory of this
+# repository (no link on the way), so the mark read there is the repository's own. Returns 1 for a
+# link or a path that leads elsewhere, 2 when the directory cannot be entered (cd -P fails).
+slice_dir_safe() {
+  local d
+  [ ! -L "$evidence_dir/$1" ] || return 1
+  d="$(CDPATH='' cd -P -- "$evidence_dir/$1" 2>/dev/null && pwd -P)" || return 2
+  [ "$d" = "$root/.vetdd/evidence/$1" ]
+}
+
+# The mark of an abandoned slice (lib/common.sh): "<cause>[, replaced by <id>]" on stdout, or a
+# return of 1 when it is not what worktree.sh abandon wrote (a link, not a regular file, not that JSON).
 abandoned_mark() {
   local rel=".vetdd/evidence/$1/abandoned"
   vetdd_inside_repo "$root" "$rel" && [ -f "$root/$rel" ] && [ ! -L "$root/$rel" ] || return 1
@@ -1010,8 +1025,8 @@ abandoned_mark() {
 # record of the redesign).
 check_abandoned() {
   local slice="$1" meta="$evidence_dir/$1/meta.json"
-  # worktree.sh abandon marks only a slice with evidence: a mark alone was not written by it.
-  [ -f "$meta" ] && [ ! -L "$meta" ] || { echo "schema: no meta.json for this slice (worktree.sh abandon marks only a slice with evidence)"; return; }
+  # worktree.sh abandon marked only a slice with evidence: a mark alone was not written by it.
+  [ -f "$meta" ] && [ ! -L "$meta" ] || { echo "schema: no meta.json for this slice, which has an abandoned mark; fix it by hand, see modes/test.md, \"Abandoned slices\""; return; }
   case "$2" in stall|"stall, "*) ;; *) return 0 ;; esac
   check_stall "$slice" "$meta"
 }
@@ -1022,12 +1037,19 @@ for slice in "${slices[@]}"; do
   # newlines) is never printed as given.
   if vetdd_is_slice_id "$slice"; then shown="$slice"; else shown="<invalid slice name>"; fi
   mark=""
-  if vetdd_is_slice_id "$slice" && vetdd_abandoned "$root" "$slice"; then
+  safe=0
+  if vetdd_is_slice_id "$slice" && vetdd_abandoned "$root" "$slice"; then slice_dir_safe "$slice" || safe=$?; fi
+  if [ "$safe" -eq 2 ]; then
+    out="abandoned: .vetdd/evidence/$slice cannot be entered, so its mark is not read; check it by hand, see modes/test.md, \"Abandoned slices\""
+  elif [ "$safe" -ne 0 ]; then
+    # Advice to remove or rewrite a file there could change one outside the repository.
+    out="abandoned: .vetdd/evidence/$slice is a link or leads outside the repository's .vetdd/evidence/, so its mark is not read; check it by hand, see modes/test.md, \"Abandoned slices\""
+  elif vetdd_is_slice_id "$slice" && vetdd_abandoned "$root" "$slice"; then
     if mark="$(abandoned_mark "$slice")" && [ -n "$mark" ]; then
       out="$(check_abandoned "$slice" "$mark")"
     else
       mark=""
-      out="abandoned: .vetdd/evidence/$slice/abandoned is not a mark worktree.sh abandon writes (a regular file holding one JSON object: cause stall, conflict, or lost, recorded_at a UTC time, and an optional replaced_by naming another slice); remove it and mark the slice again with worktree.sh abandon"
+      out="abandoned: .vetdd/evidence/$slice/abandoned is not a well-formed abandoned mark; fix it by hand, see modes/test.md, \"Abandoned slices\""
     fi
   else
     out="$(check_slice "$slice")"

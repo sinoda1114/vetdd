@@ -24,11 +24,12 @@ vetdd_proc_start() {
 
 # vetdd_slice_lock <slice>: hold <git dir>/vetdd-lock/<slice> while this process reads, changes, and
 # writes the slice's meta.json, so no two writers interleave (a lost write, or a version entry whose
-# after_seq misses a red that was running). It lives in the git dir, outside .vetdd/, so worktree.sh never
-# carries it back and the judge never gets it; the writers therefore need to write the git dir (as
-# calibrate.sh always has). The lock is a symbolic link naming its holder, pid:<pid>:<pid namespace>:<start
-# time>, made in one step (ln -sn fails when the name exists, and never follows a link there). Anything
-# at the lock's name other than such a link (a directory, or a link to one) is refused.
+# after_seq misses a red that was running). It lives in the git dir, outside .vetdd/, so the removed
+# worktree.sh never carried it back and the judge never gets it; the writers therefore need to write
+# the git dir (as calibrate.sh always has). The lock is a symbolic link naming its holder,
+# pid:<pid>:<pid namespace>:<start time>, made in one step (ln -sn fails when the name exists, and
+# never follows a link there). Anything at the lock's name other than such a link (a directory, or a
+# link to one) is refused.
 # A lock is stale when its holder is gone: no live process with its pid, or one that started at another
 # time (the pid was reused), or this process's own pid (an earlier process it was reused from). A lock
 # made in another pid namespace is never judged (its pid means nothing here): it is refused, to be removed

@@ -1180,3 +1180,11 @@ VERIFY_MD="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [[ "$output" == *"due/sub"*"cannot be read"* ]] || { echo "$output"; false; }
   [ ! -e "$OUT" ]
 }
+
+@test "a slice marked abandoned is refused with a short message that points to modes/test.md" {
+  printf '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  run JL --out "$OUT" --reply "$BATS_TEST_TMPDIR/reply.md" --base HEAD s1
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [ "$output" = 'judge-layout.sh: slice s1 has an abandoned mark (.vetdd/evidence/s1/abandoned), so it is not delivered: leave it out of the layout; see modes/test.md, "Abandoned slices"' ] || { echo "$output"; false; }
+  [ ! -e "$OUT" ]
+}

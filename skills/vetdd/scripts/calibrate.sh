@@ -67,10 +67,10 @@ vetdd_is_slice_id "$slice" || die "invalid slice id: $slice"
 shift 2
 top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git working tree"
 top="$(cd "$top" && pwd -P)"
-# evidence.sh refuses an abandoned slice (worktree.sh abandon) with exit 2: refused here, before anything
+# evidence.sh refuses an abandoned slice (lib/common.sh) with exit 2: refused here, before anything
 # is parked. restore still runs, so an interrupted calibration can always be put back.
 [ "$cmd" = restore ] || ! vetdd_abandoned "$top" "$slice" \
-  || die "slice $slice is abandoned (.vetdd/evidence/$slice/abandoned, worktree.sh abandon); record its redesign under a new slice id"
+  || die "slice $slice has an abandoned mark (.vetdd/evidence/$slice/abandoned), so it is not calibrated; see modes/test.md, \"Abandoned slices\""
 gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" && [ -n "$gitdir" ] || die "cannot locate the git dir"
 state="$gitdir/vetdd-calib/$slice"
 # The restore command (recovery after an interruption) keeps any content it replaces here.
@@ -529,7 +529,7 @@ case "$cmd" in
       g add --intent-to-add -- "$f" || die "could not mark $f with intent-to-add"
     done
     fix_diff "${files[@]}" > "$state/fix.patch" || die "git diff failed"
-    [ -s "$state/fix.patch" ] || die "nothing to unfix: the files hold no change against HEAD (the fix may be in other files than --file names; when the fix is already committed, as after a swarm or arena merge, take the red with calibrate.sh plant and planted: modes/test.md)"
+    [ -s "$state/fix.patch" ] || die "nothing to unfix: the files hold no change against HEAD (the fix may be in other files than --file names; when the fix is already committed, take the red with calibrate.sh plant and planted: modes/test.md)"
     g apply -R --whitespace=nowarn --binary "$state/fix.patch" || die "could not take the fix out; nothing was changed"
     run_oracle; finish $?
     ;;

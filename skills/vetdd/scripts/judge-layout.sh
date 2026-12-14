@@ -58,7 +58,7 @@
 # check-blind could not run); 2 usage error, a binary file in the diff not named with --allow-binary
 # (git's base85 text of a binary file passes the blind and secret checks unseen), or an untracked new
 # file not named with --include-new, a --verify-artifacts path or file refused, or a slice marked
-# abandoned (.vetdd/evidence/<slice>/abandoned, worktree.sh abandon: it is not delivered) (nothing is
+# abandoned (.vetdd/evidence/<slice>/abandoned, lib/common.sh: it is not delivered) (nothing is
 # written in each case);
 # 4 the result is not blind
 # (check-blind.sh's hits are printed; <dir> is left to inspect, readable by the user only).
@@ -130,7 +130,7 @@ root="$(cd "$root" && pwd -P)"
 prefix="$(git rev-parse --show-prefix 2>/dev/null)"; prefix="${prefix%/}"
 logical_root="${PWD%/}"; [ -z "$prefix" ] || logical_root="${logical_root%/"$prefix"}"
 case "$root" in /private/*) short_root="${root#/private}" ;; *) short_root="$root" ;; esac
-# Built in a linked worktree (a swarm unit): the main repository's path
+# Built in a linked worktree: the main repository's path
 # shows in logs too (a linked node_modules, the parent's commands).
 main_root=""; main_short=""
 if gc="$(cd "$root" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)" \
@@ -144,7 +144,7 @@ for s in "${slices[@]}"; do
   [ -f "$root/.vetdd/evidence/$s/meta.json" ] && [ ! -L "$root/.vetdd/evidence/$s/meta.json" ] \
     || die "no evidence for slice $s"
   ! vetdd_abandoned "$root" "$s" \
-    || die "slice $s is abandoned (.vetdd/evidence/$s/abandoned, worktree.sh abandon): it is not delivered, so leave it out of the layout"
+    || die "slice $s has an abandoned mark (.vetdd/evidence/$s/abandoned), so it is not delivered: leave it out of the layout; see modes/test.md, \"Abandoned slices\""
 done
 
 # Where --out really is: the deepest existing ancestor resolved physically, the rest as written.
@@ -509,15 +509,15 @@ for s in "${slices[@]}"; do
   done <<< "$list"
 done
 
-# Absolute paths of this machine never go to the judge: each spelling of a swarm worker's worktree
-# (<root>.vetdd-wt/<slice>) and of the repository's path (and of the main repository's, when built in
-# a linked worktree), then of the user's home directory, each also JSON-escaped and percent-encoded (a
-# file:// URL: only what a URL must encode, as Node's pathToFileURL does, or everything but the
-# unreserved characters), only as a whole path: after file://, after a character that is not part of a
-# path, or right after a color code (ESC[...m, raw or JSON-escaped), an escaped newline or tab (\n,
-# \r, \t), a one-letter option (-I, -L), or the - of a removed line of the diff; followed by /, the
-# end, a period that ends a sentence, or a character that is not part of a name. A longer path that
-# only contains it (/mnt<root>) is kept.
+# Absolute paths of this machine never go to the judge: each spelling of a worktree that the removed
+# worktree.sh made (<root>.vetdd-wt/<slice>) and of the repository's path (and of the main
+# repository's, when built in a linked worktree), then of the user's home directory, each also
+# JSON-escaped and percent-encoded (a file:// URL: only what a URL must encode, as Node's
+# pathToFileURL does, or everything but the unreserved characters), only as a whole path: after
+# file://, after a character that is not part of a path, or right after a color code (ESC[...m, raw
+# or JSON-escaped), an escaped newline or tab (\n, \r, \t), a one-letter option (-I, -L), or the -
+# of a removed line of the diff; followed by /, the end, a period that ends a sentence, or a
+# character that is not part of a name. A longer path that only contains it (/mnt<root>) is kept.
 home_phys="$(cd -P -- "${HOME:-/}" 2>/dev/null && pwd -P)" || home_phys=""
 case "$home_phys" in /private/*) home_short="${home_phys#/private}" ;; *) home_short="" ;; esac
 home_log="${HOME:-}"; home_log="${home_log%/}"
@@ -558,7 +558,7 @@ find "$out" -type f -print0 | while IFS= read -r -d '' f; do
       $L = qr{(?:\e\[[0-9;]*m|\\u001[bB]\[[0-9;]*m|(?<=\\[nrt])|(?<=^-)|(?<=^-[A-Za-z])|(?<=[\s"\x27=,(]-[A-Za-z])|(?<=file://)|(?<=file:\\/\\/)|(?<![\w.\-/\\]))};
       $B = qr{(?=/|\\/|\.(?![\w-])|[^\w.-]|$)};
     }
-    # A swarm worker ran in <root>.vetdd-wt/<slice> (worktree.sh): its logs name that path.
+    # A swarm worker ran in <root>.vetdd-wt/<slice> (worktree.sh, removed on 2026-12-10): old logs name that path.
     for my $r (@R) { s{$L\K\Q$r\E\.vetdd-wt(?:/|\\/)[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$B}{<repo>}g }
     for my $r (@R) { s{$L\K\Q$r\E\.vetdd-wt$B}{<worktrees>}g }
     for my $r (@R) { s{$L\K\Q$r\E$B}{<repo>}g }

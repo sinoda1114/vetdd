@@ -1057,3 +1057,119 @@ slip_slice() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"8: oracle version 2 has no recorded reason"* ]]
 }
+
+# has_line <line>: the output of the last run holds this exact line.
+has_line() { printf '%s\n' "$output" | grep -qxF -- "$1" || { echo "no line: $1"; echo "$output"; false; }; }
+
+# no_command: the output of the last run names no command and no sample mark: what to do is in
+# modes/test.md, "Abandoned slices", where the cases a command would miss are spelled out.
+no_command() {
+  local bad
+  for bad in "rm " "mv " "mkdir" "remove the mark" "write it again" '{"cause"' "worktree.sh"; do
+    [[ "$output" != *"$bad"* ]] || { echo "names \"$bad\": $output"; false; }
+  done
+}
+
+@test "a malformed abandoned mark fails the slice with a short headline that points to modes/test.md" {
+  record_good_slice s1
+  printf 'not json\n' > .vetdd/evidence/s1/abandoned
+  run check s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  has_line 's1: FAIL (abandoned: .vetdd/evidence/s1/abandoned is not a well-formed abandoned mark; fix it by hand, see modes/test.md, "Abandoned slices")'
+  [ "$(printf '%s\n' "$output" | wc -l | tr -d ' ')" = 1 ] || { echo "$output"; false; }
+  no_command
+}
+
+@test "a slice directory that leads outside .vetdd/evidence/ gets a diagnosis of its own, with no command" {
+  local away="$BATS_TEST_TMPDIR/away"
+  mkdir -p "$away" .vetdd/evidence
+  printf 'not json\n' > "$away/abandoned"
+  printf '{}\n' > "$away/meta.json"
+  ln -s "$away" .vetdd/evidence/s1
+  run check s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  has_line "s1: FAIL (abandoned: .vetdd/evidence/s1 is a link or leads outside the repository's .vetdd/evidence/, so its mark is not read; check it by hand, see modes/test.md, \"Abandoned slices\")"
+  no_command
+  [ "$(cat "$away/abandoned")" = "not json" ]
+}
+
+@test "a given-up slice with a malformed mark: removing the mark alone fails it; a mended mark or a move to .vetdd/archive/ keeps it given up" {
+  record_good_slice s2
+  printf '0\n' > value.txt
+  ev s1 before -- sh test.sh
+  printf '42\n' > value.txt
+  printf 'not json\n' > .vetdd/evidence/s1/abandoned
+  run check
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"s1: FAIL (abandoned: "* ]] || { echo "$output"; false; }
+  # Removing the mark alone: the slice is checked as delivered, and its lone before run fails it.
+  rm .vetdd/evidence/s1/abandoned
+  run check
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"s1: FAIL (5: no after or integrated run)"* ]] || { echo "$output"; false; }
+  # The first advice: the mark rewritten in its form keeps the slice given up, and s2 stays OK.
+  printf '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  run check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"s1: ABANDONED (lost)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"s2: OK"* ]] || { echo "$output"; false; }
+  # A move into the working tree (archive/) changes the tree s2 was recorded on: s2 fails rule 5.
+  mkdir -p archive
+  mv .vetdd/evidence/s1 archive/s1
+  run check
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"s2: FAIL (5: "* ]] || { echo "$output"; false; }
+  # The second advice: .vetdd/archive/ is outside the tree hash, so s2 stays OK and s1 is not checked.
+  mkdir -p .vetdd/archive
+  mv archive/s1 .vetdd/archive/s1
+  rmdir archive
+  run check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "s2: OK" ] || { echo "$output"; false; }
+}
+
+@test "an abandoned mark that is a link: removing it and writing a regular file (modes/test.md) leaves its target as it was" {
+  record_good_slice s2
+  printf '0\n' > value.txt
+  ev s1 before -- sh test.sh
+  printf '42\n' > value.txt
+  printf '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}\n' > "$BATS_TEST_TMPDIR/target"
+  ln -s "$BATS_TEST_TMPDIR/target" .vetdd/evidence/s1/abandoned
+  run check
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  has_line 's1: FAIL (abandoned: .vetdd/evidence/s1/abandoned is not a well-formed abandoned mark; fix it by hand, see modes/test.md, "Abandoned slices")'
+  no_command
+  # As modes/test.md says: rm removes a link itself, then a new regular file. The target is untouched.
+  rm .vetdd/evidence/s1/abandoned
+  printf '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  [ -f .vetdd/evidence/s1/abandoned ] && [ ! -L .vetdd/evidence/s1/abandoned ]
+  [ "$(cat "$BATS_TEST_TMPDIR/target")" = '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}' ]
+  run check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"s1: ABANDONED (lost)"*"s2: OK"* ]] || { echo "$output"; false; }
+}
+
+@test "the move to .vetdd/archive/ that modes/test.md describes works when .vetdd/archive/ does not exist yet" {
+  record_good_slice s2
+  mkdir -p .vetdd/evidence/s1
+  printf 'not json\n' > .vetdd/evidence/s1/abandoned
+  [ ! -e .vetdd/archive ]
+  mkdir -p .vetdd/archive && mv .vetdd/evidence/s1 .vetdd/archive/s1
+  [ -f .vetdd/archive/s1/abandoned ]
+  run check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "s2: OK" ] || { echo "$output"; false; }
+  # An id named on the command line is still checked: the slice set aside has no evidence there.
+  run check s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == "s1: FAIL (schema: no meta.json"* ]] || { echo "$output"; false; }
+}
+
+@test "a slice with an abandoned mark but no evidence fails with a short headline and no command" {
+  mkdir -p .vetdd/evidence/s1
+  printf '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  run check s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  has_line 's1: FAIL (schema: no meta.json for this slice, which has an abandoned mark; fix it by hand, see modes/test.md, "Abandoned slices")'
+  no_command
+}

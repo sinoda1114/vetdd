@@ -103,3 +103,115 @@ VERIFY="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [[ "$m" == *'commit them before'* ]] || { echo "$m"; false; }
   [[ "$m" == *'exit 2'*'"the same tree"'* ]] || { echo "$m"; false; }
 }
+
+@test "principles.md points only at doc directories that exist (parallel/ went with the arena on 2026-12-10)" {
+  local skill="$BATS_TEST_DIRNAME/../skills/vetdd" d found=0
+  for d in $(grep -oE '`[a-z-]+/\*\.md`' "$skill/principles.md" | tr -d '`' | sed 's#/\*\.md$##' | sort -u); do
+    found=1
+    [ -d "$skill/$d" ] || { echo "principles.md names $d/*.md, but $d/ is gone"; false; }
+  done
+  [ "$found" -eq 1 ]
+}
+
+# runs_check_blind <file>: true when a line that is not a comment runs check-blind.sh by a path built
+# on a variable, the way the scripts call each other: "$here/check-blind.sh", "$here"/check-blind.sh,
+# "${here}/check-blind.sh". A message that only names the script has no such path.
+runs_check_blind() {
+  grep -vE '^[[:space:]]*#' "$1" | grep -qE '"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?/check-blind\.sh'
+}
+
+@test "runs_check_blind finds a call by a path built on a variable, and not a comment or a message" {
+  local d="$BATS_TEST_TMPDIR/callers"
+  mkdir -p "$d"
+  printf '%s\n' 'hits="$("$here/check-blind.sh" "$1")"' > "$d/a.sh"
+  printf '%s\n' 'hits="$("${here}/check-blind.sh" "$1")"' > "$d/b.sh"
+  printf '%s\n' 'if ! "$here"/check-blind.sh "$1"; then' > "$d/c.sh"
+  printf '%s\n' '# "$here/check-blind.sh" runs it' '  # check-blind.sh too' > "$d/d.sh"
+  printf '%s\n' 'die "validation failed; check-blind.sh could not run"' > "$d/e.sh"
+  runs_check_blind "$d/a.sh"
+  runs_check_blind "$d/b.sh"
+  runs_check_blind "$d/c.sh"
+  ! runs_check_blind "$d/d.sh" || false
+  ! runs_check_blind "$d/e.sh" || false
+}
+
+@test "check-blind.sh's header names every script that runs it" {
+  local scripts="$BATS_TEST_DIRNAME/../skills/vetdd/scripts" f name found=""
+  for f in "$scripts"/*.sh "$scripts"/lib/*.sh; do
+    name="${f##*/}"
+    [ "$name" != check-blind.sh ] || continue
+    runs_check_blind "$f" || continue
+    found="$found $name"
+    head -3 "$scripts/check-blind.sh" | grep -q "$name" || { echo "check-blind.sh's header does not name $name"; false; }
+  done
+  # The callers known today are found, so the loop above did not pass on nothing (in any order).
+  for name in judge-layout.sh judge.sh sanitize-candidates.sh; do
+    printf '%s\n' $found | grep -qxF "$name" || { echo "$name not found:$found"; false; }
+  done
+}
+
+@test "lib/blind-words.sh says the evaluation words are the candidate profile's, as check-blind.sh uses them" {
+  local scripts="$BATS_TEST_DIRNAME/../skills/vetdd/scripts"
+  # check-blind.sh reads VETDD_FORBIDDEN_WORDS only for --profile candidate.
+  grep -q 'candidate) base_words="\$VETDD_FORBIDDEN_WORDS ' "$scripts/check-blind.sh"
+  run grep -n "judge's input is still checked against them" "$scripts/lib/blind-words.sh"
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  sed -n '/^# Words that reveal an evaluation/,/^VETDD_FORBIDDEN_WORDS=/p' "$scripts/lib/blind-words.sh" | grep -q 'candidate profile'
+}
+
+@test "modes/test.md \"Abandoned slices\" spells out the cases a command would miss" {
+  local sec
+  sec="$(sed -n '/^## Abandoned slices$/,/^## /p' "$BATS_TEST_DIRNAME/../skills/vetdd/modes/test.md")"
+  [ -n "$sec" ]
+  local want
+  for want in \
+    "may be a link" \
+    "rm\` removes a link itself" \
+    "a directory" \
+    "no \`meta.json\`" \
+    "<stall|conflict|lost>" \
+    "<UTC time>" \
+    "replaced_by" \
+    "unused name under \`.vetdd/archive/\`" \
+    "tracked place" \
+    "outside the repository's \`.vetdd/evidence/\`" \
+    "git -C <dir> rev-parse --show-toplevel" \
+    "\`calibrate.sh\` refuses every command but \`restore\`" \
+    "Before the move, check \`.vetdd/archive\` again" \
+    "\`.vetdd/archive/<name>\` does not exist" \
+    "leave its id out" \
+    "an id named on the command line is checked" \
+    "mktemp .vetdd/<slice>.abandoned.XXXXXX" \
+    "jq -e -s 'length == 1" \
+    "[ -d <mark> ]" \
+    "\`rm\` the link first" \
+    "the old mark stays until then" \
+    "If only the mark is a link" \
+    "every step of the path" \
+    "\`.vetdd\`, \`.vetdd/evidence\`, \`.vetdd/evidence/<slice>\`, and \`.vetdd/archive\`" \
+    "If any of them is a link, stop" \
+    "\`YYYY-MM-DDTHH:MM:SSZ\`" \
+    "\`+00:00\`" \
+    "not the slice's own id" \
+    "another valid slice id"; do
+    [[ "$sec" == *"$want"* ]] || { echo "missing: $want"; false; }
+  done
+  # A real path printed by cd -P sees only the path it walks: it is no stand-in for [ -L ] on each name.
+  [[ "$sec" != *"cd -P"* ]] || { echo "$sec"; false; }
+  # The sample mark is a template, not a cause to copy.
+  [[ "$sec" != *'"cause": "lost"'* && "$sec" != *'"cause":"lost"'* ]] || { echo "$sec"; false; }
+}
+
+@test "check-evidence.sh's header says the link diagnosis applies only to a slice with an abandoned mark" {
+  local head
+  # The comment's lines joined into one, so a phrase may wrap.
+  head="$(sed -n '/^# Abandoned: /,/^# Output: /p' "$BATS_TEST_DIRNAME/../skills/vetdd/scripts/check-evidence.sh" | sed 's/^#[[:space:]]*//' | tr '\n' ' ')"
+  [[ "$head" == *"a slice with an abandoned mark whose directory is a link"* ]] || { echo "$head"; false; }
+  [[ "$head" == *"without a mark is followed by the usual rules"* ]] || { echo "$head"; false; }
+}
+
+@test "the pre-commit hook's header says a linked slice directory with an abandoned mark blocks the commit" {
+  local head
+  head="$(sed -n '2,10p' "$BATS_TEST_DIRNAME/../skills/vetdd/scripts/hooks/pre-commit" | sed 's/^#[[:space:]]*//' | tr '\n' ' ')"
+  [[ "$head" == *"whose directory is a link"*"fails, so it blocks the commit"* ]] || { echo "$head"; false; }
+}

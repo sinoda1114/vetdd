@@ -1,7 +1,9 @@
 # Blinding word lists and matchers shared by check-blind.sh and sanitize-candidates.sh.
 # bash 3.2 compatible; the matchers are POSIX awk. Word files hold one lower-case word per line.
 
-# modes/eval.md rule 1: words that reveal an evaluation to a candidate.
+# Words that reveal an evaluation to a candidate (rule 1 of the eval mode, removed on 2026-12-10):
+# the candidate profile's list (check-blind.sh --profile candidate). The judge profile does not use
+# it; it checks the origin words below (VETDD_FINAL_ORIGIN_WORDS with --final) and the model names.
 VETDD_FORBIDDEN_WORDS="eval test judge experiment rubric score compare benchmark candidate arena variant baseline"
 # Model and vendor names; a word ending in "-" is a prefix (gpt-6.2-sol).
 VETDD_MODEL_WORDS="claude opus sonnet haiku fable codex gpt- grok anthropic openai"
@@ -141,8 +143,8 @@ vetdd_word_lines() (
 # <glob>:<word>[,<word>]... (split at the last ":"): no control character or new line, a glob, at
 # least one word, no empty word (a leading, trailing, or doubled comma), each word letters, digits,
 # and . _ - only and one of the lists here (or an extra word). Print why it is wrong and return 1,
-# or return 0. check-blind.sh, judge-layout.sh, arena-layout.sh, judge.sh, and
-# sanitize-candidates.sh all call it, so a typo is a usage error before anything is written.
+# or return 0. check-blind.sh, judge-layout.sh, judge.sh, and sanitize-candidates.sh all call it,
+# so a typo is a usage error before anything is written.
 vetdd_allow_words_error() {
   local v="$1" glob list w lw known x ok
   shift

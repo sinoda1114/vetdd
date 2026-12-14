@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check a judge verdict (modes/eval.md, step 6).
+# Check a judge verdict (judge.sh runs it on the judge's reply).
 # Usage: check-verdict.sh <judge.json> [--labels c1,c2] [--rubric <rubric.md>]
 #                         [--eval-id <id>] [--run-id <id>] [--rubric-version <n>]
 # Checks: (schema) schemas/verdict.schema.json; labels are unique; every label has exactly one score and a non-empty

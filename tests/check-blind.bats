@@ -59,7 +59,7 @@ blind() { "$SCRIPTS/check-blind.sh" "$@"; }
   [ "${#lines[@]}" -eq 2 ]
 }
 
-@test "every forbidden word from eval mode rule 1 is flagged" {
+@test "every forbidden word in lib/blind-words.sh is flagged" {
   printf 'eval judge experiment rubric score compare benchmark candidate arena variant baseline\n' > "$W/a.md"
   run blind "$W" --placed .
   [ "$status" -eq 1 ]

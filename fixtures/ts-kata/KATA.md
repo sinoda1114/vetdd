@@ -22,7 +22,7 @@
 
 ## (b) 未実装の機能: 土日の支払期日を翌営業日に繰り越す
 
-- 使うモード: test（新しい振る舞いの red → green）、eval の task `implement-business-days`
+- 使うモード: test（新しい振る舞いの red → green）
 - 仕様: `paymentDueDate(closing, termDays, options?)` に省略可能な第 3 引数 `{ rollover: "next-business-day" }` を足します。暦日で足した結果が土曜・日曜なら、その次の月曜にします。平日ならそのままです。祝日は扱いません。第 3 引数を省いたときの振る舞いは今と同じです。
 - 現状: 第 3 引数もスタブもありません。
 

@@ -80,11 +80,21 @@ m() { "$SCRIPTS/models.sh" "$@"; }
   [ "$status" -eq 2 ]
 }
 
-@test "arena-runner rejects empty list elements" {
-  VETDD_MODEL_ARENA_RUNNER='opus,,sonnet' run m arena-runner
+@test "arena-runner is not a role any more (removed with the arena on 2026-12-10)" {
+  run m arena-runner
   [ "$status" -eq 2 ]
-  VETDD_MODEL_ARENA_RUNNER='opus,sonnet' run m arena-runner
+  [[ "$output" == *"unknown role: arena-runner"* ]] || { echo "$output"; false; }
+  run m --list
   [ "$status" -eq 0 ]
+  # The role is the first column; a model may still carry arena in its name.
+  [ -z "$(printf '%s\n' "$output" | awk '$1 == "arena-runner"')" ] || { echo "$output"; false; }
+}
+
+@test "--list passes with a model whose name holds arena: only the role column is checked" {
+  VETDD_MODEL_JUDGE=arena/gpt-6.2-sol run m --list
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"arena/gpt-6.2-sol"* ]] || { echo "$output"; false; }
+  [ -z "$(printf '%s\n' "$output" | awk '$1 == "arena-runner"')" ] || { echo "$output"; false; }
 }
 
 @test "author-side roles must be Claude models, so the judge family stays separate" {
@@ -92,20 +102,10 @@ m() { "$SCRIPTS/models.sh" "$@"; }
   [ "$status" -eq 2 ]
   VETDD_MODEL_REFACTORER=gpt-6-sol run m refactorer
   [ "$status" -eq 2 ]
-  VETDD_MODEL_ARENA_RUNNER='opus,gpt-6-sol' run m arena-runner
-  [ "$status" -eq 2 ]
   VETDD_MODEL_AUTHOR=sonnet run m author
   [ "$status" -eq 0 ]
   # The Agent tool takes the aliases opus, sonnet, haiku, fable; a full model id would fail later.
   VETDD_MODEL_AUTHOR=claude-opus-5-5 run m author
-  [ "$status" -eq 2 ]
-}
-
-@test "an arena-runner value with glob characters is rejected even when files match" {
-  cd "$BATS_TEST_TMPDIR" && touch README.md opus
-  VETDD_MODEL_ARENA_RUNNER='opus,*' run m arena-runner
-  [ "$status" -eq 2 ]
-  VETDD_MODEL_ARENA_RUNNER='op?s' run m arena-runner
   [ "$status" -eq 2 ]
 }
 
