@@ -181,8 +181,10 @@ runs_check_blind() {
     "\`.vetdd/archive/<name>\` does not exist" \
     "leave its id out" \
     "an id named on the command line is checked" \
-    "abandoned.new" \
-    "jq -e" \
+    "mktemp .vetdd/<slice>.abandoned.XXXXXX" \
+    "jq -e -s 'length == 1" \
+    "[ -d <mark> ]" \
+    "\`rm\` the link first" \
     "the old mark stays until then" \
     "If only the mark is a link" \
     "every step of the path" \
