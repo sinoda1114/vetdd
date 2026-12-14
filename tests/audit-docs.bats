@@ -165,7 +165,7 @@ runs_check_blind() {
   [ -n "$sec" ]
   local want
   for want in \
-    "is not a link" \
+    "may be a link" \
     "rm\` removes a link itself" \
     "a directory" \
     "no \`meta.json\`" \
@@ -174,9 +174,25 @@ runs_check_blind() {
     "replaced_by" \
     "unused name under \`.vetdd/archive/\`" \
     "tracked place" \
-    "outside the repository's \`.vetdd/evidence/\`"; do
+    "outside the repository's \`.vetdd/evidence/\`" \
+    "git rev-parse --show-toplevel" \
+    "every step of the path" \
+    "\`.vetdd\`, \`.vetdd/evidence\`, \`.vetdd/evidence/<slice>\`, the mark, and \`.vetdd/archive\`" \
+    "If any of them is a link, stop" \
+    "\`YYYY-MM-DDTHH:MM:SSZ\`" \
+    "\`+00:00\`" \
+    "not the slice's own id" \
+    "another valid slice id"; do
     [[ "$sec" == *"$want"* ]] || { echo "missing: $want"; false; }
   done
   # The sample mark is a template, not a cause to copy.
   [[ "$sec" != *'"cause": "lost"'* && "$sec" != *'"cause":"lost"'* ]] || { echo "$sec"; false; }
+}
+
+@test "check-evidence.sh's header says the link diagnosis applies only to a slice with an abandoned mark" {
+  local head
+  # The comment's lines joined into one, so a phrase may wrap.
+  head="$(sed -n '/^# Abandoned: /,/^# Output: /p' "$BATS_TEST_DIRNAME/../skills/vetdd/scripts/check-evidence.sh" | sed 's/^#[[:space:]]*//' | tr '\n' ' ')"
+  [[ "$head" == *"a slice with an abandoned mark whose directory is a link"* ]] || { echo "$head"; false; }
+  [[ "$head" == *"without a mark is followed by the usual rules"* ]] || { echo "$head"; false; }
 }

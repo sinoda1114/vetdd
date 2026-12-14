@@ -117,10 +117,11 @@
 #         lost) is not delivered: rules 1-10 and 12 are not asked of it, and it is not a failure; with
 #         cause stall, rule 11 still is (its handovers are the redesign's record). A mark that is not what
 #         worktree.sh abandon wrote (one JSON object with cause, recorded_at, and an optional replaced_by;
-#         a regular file) fails the slice, and so does a slice directory that is a link or leads outside
-#         the repository's .vetdd/evidence/ (its mark is not read). The message names no command: the
-#         mark is fixed by hand, or the slice set aside under .vetdd/archive/, which the tree hash
-#         leaves out and nothing checks, as modes/test.md, "Abandoned slices", describes.
+#         a regular file) fails the slice, and so does a slice with an abandoned mark whose directory is a
+#         link or leads outside the repository's .vetdd/evidence/ (that mark is not read); a slice
+#         directory without a mark is followed by the usual rules (check_slice), link or not. The message
+#         names no command: the mark is fixed by hand, or the slice set aside under .vetdd/archive/,
+#         which the tree hash leaves out and nothing checks, as modes/test.md, "Abandoned slices", says.
 # Output: "<slice>: OK" or one "<slice>: FAIL (<rule>: <reason>)" line per failing rule, then one
 #         "<slice>: WARN (9c|10b|10c|11: <reason>)" line per warning (advice for the reply's Attention section;
 #         it holds no recorded text). An abandoned slice gets "<slice>: ABANDONED (<cause>[, replaced by
