@@ -8,7 +8,6 @@
 #   author        Claude subagent that writes product code and tests (Agent tool `model`)
 #   refactorer    Claude subagent that refactors after the slices are green; never the author
 #   explorer      Claude subagent for read-only investigation
-#   arena-runner  Claude subagents that compete in an arena (comma-separated, one lane each)
 #   judge         Codex model for the final verdict (`codex exec -m`)
 #   judge-effort  reasoning effort passed to codex (`model_reasoning_effort`)
 #
@@ -21,14 +20,13 @@ set -euo pipefail
 # does not read, so it runs alone (models.bats checks the two lists agree).
 VETDD_ALNUM=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 
-ROLES="author refactorer explorer arena-runner judge judge-effort"
+ROLES="author refactorer explorer judge judge-effort"
 
 declare_default() {
   case "$1" in
     author)        echo "opus" ;;
     refactorer)    echo "opus" ;;
     explorer)      echo "haiku" ;;
-    arena-runner)  echo "opus,fable,sonnet" ;;
     judge)         echo "gpt-6.2-sol" ;;
     judge-effort)  echo "high" ;;
     *) return 1 ;;
@@ -63,14 +61,10 @@ check_author() {
 
 # The value for a role, validated per role.
 validate() {
-  local role="$1" value="$2" item items
+  local role="$1" value="$2"
   case "$role" in
     judge-effort)
       case "$value" in minimal|low|medium|high|xhigh|max) ;; *) invalid "$role" "$value" ;; esac ;;
-    arena-runner)
-      case "$value" in ""|,*|*,|*,,*|*[!A-Za-z0-9._:/,-]*) invalid "$role" "$value" ;; esac
-      IFS=, read -r -a items <<< "$value"
-      for item in "${items[@]}"; do check_author "$role" "$item"; done ;;
     judge)
       check_name "$role" "$value"
       if is_claude "$value"; then

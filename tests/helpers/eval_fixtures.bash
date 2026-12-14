@@ -1,4 +1,4 @@
-# Fixtures shared by the eval-mode tests (check-blind, sanitize-candidates, judge, check-verdict).
+# Fixtures shared by the judge tests (check-blind, sanitize-candidates, judge, check-verdict).
 
 VERDICT_SCHEMA="$VETDD_ROOT/skills/vetdd/schemas/verdict.schema.json"
 

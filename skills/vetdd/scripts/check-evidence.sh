@@ -112,8 +112,9 @@
 #               matches the recorded sha256, as rule 10c checks the mutation report's copy. A run without
 #               the field (an unfix, a plain calibration, evidence from before it) is not asked. A
 #               tripwire, not a boundary: a copy and its sha256 both rewritten by hand pass it.
-# Abandoned: a slice the parent marked abandoned in a swarm or an arena (.vetdd/evidence/<slice>/abandoned,
-#         worktree.sh abandon: a stall, a conflict, or a lane that lost) is not delivered: rules 1-10 and 12
+# Abandoned: a slice marked abandoned (.vetdd/evidence/<slice>/abandoned, the mark worktree.sh abandon
+#         wrote before the parallel shapes were removed on 2026-12-10: a stall, a conflict, or a lane that
+#         lost) is not delivered: rules 1-10 and 12
 #         are not asked of it, and it is not a failure; with cause stall, rule 11 still is (its handovers are
 #         the redesign's record). A mark that is not what worktree.sh abandon writes (one JSON object with
 #         cause, recorded_at, and an optional replaced_by; a regular file) fails the slice.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy one candidate workspace into a judge-ready, origin-free label directory (modes/eval.md, step 5).
+# Copy one candidate workspace into a judge-ready, origin-free label directory.
 # Usage: sanitize-candidates.sh --src <workspace> --label <cN> --dest <run-dir>/candidates
 #                               [--strip <word>]... [--variants <variants.json>] [--transcript <file>]
 #                               [--words-out <file>] [--allow-secrets <glob>[:<kind>[,<kind>]...]]...

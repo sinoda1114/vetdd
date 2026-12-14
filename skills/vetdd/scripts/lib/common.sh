@@ -131,8 +131,10 @@ VETDD_STRYKER_RE='\.([cCmM]?[jJtT][sS]|[jJtT][sS][xX]|[vV][uU][eE]|[sS][vV][eE][
 # vetdd_stryker_mutates <path>: true when the path names a file Stryker mutates (VETDD_STRYKER_RE).
 vetdd_stryker_mutates() { printf '%s' "$1" | LC_ALL=C grep -Eq -- "$VETDD_STRYKER_RE"; }
 
-# A slice abandoned in a swarm or an arena (a stall, a conflict, a lane that lost) keeps its evidence;
-# the parent marks it with `worktree.sh abandon`, which writes .vetdd/evidence/<slice>/abandoned:
+# An abandoned slice (a stall, a conflict, a lane that lost) keeps its evidence; it is marked by
+# .vetdd/evidence/<slice>/abandoned, which `worktree.sh abandon` wrote until the parallel shapes (arena,
+# swarm) and worktree.sh were removed on 2026-12-10 (tag vetdd-full-2026-12-10). Nothing writes it now;
+# a mark already there is still read:
 # {"cause": "stall"|"conflict"|"lost", "replaced_by": "<slice id>" (optional), "recorded_at": "<UTC Z>"}.
 # vetdd_abandoned <root> <slice>: true when anything is at that name (a link or a malformed mark too),
 # so a script that refuses an abandoned slice never runs on one.
