@@ -179,8 +179,14 @@ runs_check_blind() {
     "\`calibrate.sh\` refuses every command but \`restore\`" \
     "Before the move, check \`.vetdd/archive\` again" \
     "\`.vetdd/archive/<name>\` does not exist" \
+    "leave its id out" \
+    "an id named on the command line is checked" \
+    "abandoned.new" \
+    "jq -e" \
+    "the old mark stays until then" \
+    "If only the mark is a link" \
     "every step of the path" \
-    "\`.vetdd\`, \`.vetdd/evidence\`, \`.vetdd/evidence/<slice>\`, the mark, and \`.vetdd/archive\`" \
+    "\`.vetdd\`, \`.vetdd/evidence\`, \`.vetdd/evidence/<slice>\`, and \`.vetdd/archive\`" \
     "If any of them is a link, stop" \
     "\`YYYY-MM-DDTHH:MM:SSZ\`" \
     "\`+00:00\`" \
@@ -200,4 +206,10 @@ runs_check_blind() {
   head="$(sed -n '/^# Abandoned: /,/^# Output: /p' "$BATS_TEST_DIRNAME/../skills/vetdd/scripts/check-evidence.sh" | sed 's/^#[[:space:]]*//' | tr '\n' ' ')"
   [[ "$head" == *"a slice with an abandoned mark whose directory is a link"* ]] || { echo "$head"; false; }
   [[ "$head" == *"without a mark is followed by the usual rules"* ]] || { echo "$head"; false; }
+}
+
+@test "the pre-commit hook's header says a linked slice directory with an abandoned mark blocks the commit" {
+  local head
+  head="$(sed -n '2,10p' "$BATS_TEST_DIRNAME/../skills/vetdd/scripts/hooks/pre-commit" | sed 's/^#[[:space:]]*//' | tr '\n' ' ')"
+  [[ "$head" == *"whose directory is a link"*"fails, so it blocks the commit"* ]] || { echo "$head"; false; }
 }

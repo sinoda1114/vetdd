@@ -1004,11 +1004,12 @@ check_test_reports() {
 }
 
 # slice_dir_safe <slice>: true when .vetdd/evidence/<slice> really is that directory of this
-# repository (no link on the way), so the mark read there is the repository's own.
+# repository (no link on the way), so the mark read there is the repository's own. Returns 1 for a
+# link or a path that leads elsewhere, 2 when the directory cannot be entered (cd -P fails).
 slice_dir_safe() {
   local d
   [ ! -L "$evidence_dir/$1" ] || return 1
-  d="$(CDPATH='' cd -P -- "$evidence_dir/$1" 2>/dev/null && pwd -P)" || return 1
+  d="$(CDPATH='' cd -P -- "$evidence_dir/$1" 2>/dev/null && pwd -P)" || return 2
   [ "$d" = "$root/.vetdd/evidence/$1" ]
 }
 
@@ -1036,7 +1037,11 @@ for slice in "${slices[@]}"; do
   # newlines) is never printed as given.
   if vetdd_is_slice_id "$slice"; then shown="$slice"; else shown="<invalid slice name>"; fi
   mark=""
-  if vetdd_is_slice_id "$slice" && vetdd_abandoned "$root" "$slice" && ! slice_dir_safe "$slice"; then
+  safe=0
+  if vetdd_is_slice_id "$slice" && vetdd_abandoned "$root" "$slice"; then slice_dir_safe "$slice" || safe=$?; fi
+  if [ "$safe" -eq 2 ]; then
+    out="abandoned: .vetdd/evidence/$slice cannot be entered, so its mark is not read; check it by hand, see modes/test.md, \"Abandoned slices\""
+  elif [ "$safe" -ne 0 ]; then
     # Advice to remove or rewrite a file there could change one outside the repository.
     out="abandoned: .vetdd/evidence/$slice is a link or leads outside the repository's .vetdd/evidence/, so its mark is not read; check it by hand, see modes/test.md, \"Abandoned slices\""
   elif vetdd_is_slice_id "$slice" && vetdd_abandoned "$root" "$slice"; then

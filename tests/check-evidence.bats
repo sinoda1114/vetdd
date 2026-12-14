@@ -1159,6 +1159,10 @@ no_command() {
   run check
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$output" = "s2: OK" ] || { echo "$output"; false; }
+  # An id named on the command line is still checked: the slice set aside has no evidence there.
+  run check s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == "s1: FAIL (schema: no meta.json"* ]] || { echo "$output"; false; }
 }
 
 @test "a slice with an abandoned mark but no evidence fails with a short headline and no command" {
