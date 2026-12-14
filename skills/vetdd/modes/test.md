@@ -140,13 +140,21 @@ Read the refactorer's diff yourself. Reject any change that alters an assertion,
 
 ## Abandoned slices
 
-A slice an older vetdd gave up (a stall, a conflict, a lane that lost) holds a mark, `.vetdd/evidence/<slice>/abandoned`: one JSON object, `{"cause": "stall"|"conflict"|"lost", "recorded_at": "<UTC time ending in Z>"}`, with an optional `"replaced_by": "<slice id>"`, in a regular file. Nothing writes the mark now; `check-evidence.sh` still reads it and reports the slice `ABANDONED`, not a failure (with cause `stall`, rule 11 still checks its handovers). `evidence.sh`, `calibrate.sh`, and `judge-layout.sh` refuse the slice. When `check-evidence.sh` cannot accept a mark, it prints the commands to run at the root of the repository it checked (the path is in the message, which `--repo` may make another directory than the current one):
+A slice an older vetdd gave up (a stall, a conflict, a lane that lost) holds a mark, `.vetdd/evidence/<slice>/abandoned`: a regular file holding one JSON object, `{"cause": "<stall|conflict|lost>", "recorded_at": "<UTC time>"}` (a UTC time such as `2026-12-01T00:00:00Z`), with an optional `"replaced_by": "<slice id>"`. Nothing writes the mark now. `check-evidence.sh` still reads it and reports the slice `ABANDONED`, not a failure (with cause `stall`, rule 11 still checks its handovers); `evidence.sh`, `calibrate.sh`, and `judge-layout.sh` refuse the slice. When `check-evidence.sh` cannot accept a mark, it fails the slice and names no command: fix it by hand, as below. Run each command at the root of the repository checked (with `--repo`, that is the directory it names, not the current one).
 
-- Keep the slice given up: `rm` the mark and write it again as a regular file in that form, with its real cause. `rm` removes a link itself, not what it points to.
-- Set the slice aside: `mkdir -p .vetdd/archive && mv .vetdd/evidence/<slice> .vetdd/archive/<slice>`. `.vetdd/` is outside the tree the evidence records, so other slices keep their tree; a tracked place such as `archive/` would change it and fail them on rule 5. If `.vetdd/archive/<slice>` already exists, `mv` puts the slice inside it, so pick another name. A slice set aside is not checked at all, rule 11 included; `check-evidence.sh` with no slice id no longer finds it.
-- Deliver the slice after all: remove the mark. The slice is then checked under every rule, like any other; one with only a `before` run fails rule 5.
+1. **Check the paths first.** Make sure that each of `.vetdd/evidence/<slice>`, the mark, and `.vetdd/archive` (if it exists) is not a link (`ls -ld`). When `.vetdd/evidence/<slice>` is a link or leads outside the repository's `.vetdd/evidence/`, `check-evidence.sh` does not read the mark: look at where it leads by hand, since a command run through it changes files elsewhere. A mark that is itself a link can be removed: `rm` removes a link itself, not what it points to.
 
-Removing the mark alone does not keep a slice given up. When `.vetdd/evidence/<slice>` is a link or leads outside the repository's `.vetdd/evidence/`, the mark is not read and no command is offered: check that path by hand, since a command run there would change files elsewhere.
+2. **Choose one way.**
+
+   - Keep the slice given up: remove the mark and write it again as a regular file in the form above, with the slice's original cause (read it from the old mark, or from the handovers) and its original `replaced_by`, if it had one. A mark that is a directory is not removed by a plain `rm`: check what is in it before `rm -r`.
+
+   - Set the slice aside: `mkdir -p .vetdd/archive`, then `mv .vetdd/evidence/<slice> .vetdd/archive/<name>`, where `<name>` is an unused name under `.vetdd/archive/` (if it is taken, `mv` puts the slice inside it). `.vetdd/` is outside the tree the evidence records; a tracked place in the working tree, such as `archive/`, would change that tree and fail every other slice on rule 5. A slice set aside is not checked at all, rule 11 included.
+
+   - Deliver the slice after all: remove the mark. The slice is then checked under every rule like any other, and one with only a `before` run fails rule 5.
+
+3. **A slice with no `meta.json`** fails whether its mark is rewritten or removed: the only way is to set it aside.
+
+Removing the mark alone does not keep a slice given up.
 
 ## Traps this mode guards against
 

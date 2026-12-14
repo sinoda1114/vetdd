@@ -422,12 +422,10 @@ v1" ]
   run ! grep -q 'tmp\.\$\$' "$SCRIPTS/evidence.sh"
 }
 
-@test "a slice marked abandoned is refused with advice that works without the removed worktree.sh" {
+@test "a slice marked abandoned is refused with a short message that points to modes/test.md" {
   record_good_slice s1 >/dev/null 2>&1
   printf '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
   run ev s1 after -- sh test.sh
   [ "$status" -eq 2 ] || { echo "$output"; false; }
-  [[ "$output" == *"slice s1 is abandoned"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"older vetdd"*"remove the mark"*"checked under every rule"* ]] || { echo "$output"; false; }
-  [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
+  [ "$output" = 'evidence.sh: slice s1 has an abandoned mark (.vetdd/evidence/s1/abandoned), so no run is recorded for it; see modes/test.md, "Abandoned slices"' ] || { echo "$output"; false; }
 }

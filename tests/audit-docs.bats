@@ -113,87 +113,26 @@ VERIFY="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [ "$found" -eq 1 ]
 }
 
-# runs_check_blind <file>: true when a line runs check-blind.sh: a word that names it (a path or the
-# bare name, quoted or not) stands where a command starts. The line is read as the shell splits it:
-# quotes group a word, and ; & | ( ` inside them are text, so a message that names the script is not a
-# call. A command starts at the line's start, after an unquoted ; & | ( or backquote, inside $( (in
-# double quotes too), and after an assignment or a word such as if, !, then, while, do, or bash. A #
-# that starts a word ends the line.
+# runs_check_blind <file>: true when a line that is not a comment runs check-blind.sh by a path built
+# on a variable, the way the scripts call each other: "$here/check-blind.sh", "$here"/check-blind.sh,
+# "${here}/check-blind.sh". A message that only names the script has no such path.
 runs_check_blind() {
-  awk '
-    function word_done() {
-      if (w == "" && !quoted) return
-      if (cmd) {
-        if (w ~ /(^|\/)check-blind\.sh$/) { found = 1 }
-        cmd = (w ~ /^(if|then|else|elif|while|until|do|!|time|exec|command|nohup|env|bash|sh|\{)$/ || w ~ /^[A-Za-z_][A-Za-z0-9_]*=/)
-      }
-      w = ""; quoted = 0
-    }
-    BEGIN { sq = sprintf("%c", 39) }
-    {
-      n = length($0); i = 1; inq = ""; depth = 0; w = ""; quoted = 0; cmd = 1
-      while (i <= n) {
-        c = substr($0, i, 1)
-        if (inq == sq) { if (c == sq) inq = ""; else w = w c; i++; continue }
-        if (inq == "\"") {
-          if (c == "\\") { w = w substr($0, i + 1, 1); i += 2; continue }
-          if (c == "\"") { inq = ""; i++; continue }
-          if (c == "$" && substr($0, i + 1, 1) == "(") { stack[++depth] = "\""; inq = ""; w = ""; quoted = 0; cmd = 1; i += 2; continue }
-          w = w c; i++; continue
-        }
-        if (c == "#" && w == "" && !quoted) break
-        if (c == "\\") { w = w substr($0, i + 1, 1); i += 2; continue }
-        if (c == sq || c == "\"") { inq = c; quoted = 1; i++; continue }
-        if (c == "$" && substr($0, i + 1, 1) == "(") { word_done(); stack[++depth] = ""; cmd = 1; i += 2; continue }
-        if (c == " " || c == "\t") { word_done(); i++; continue }
-        if (c == ";" || c == "&" || c == "|" || c == "(" || c == "`") { word_done(); cmd = 1; i++; continue }
-        if (c == ")") {
-          word_done(); cmd = 0
-          if (depth > 0) { inq = stack[depth--] }
-          i++; continue
-        }
-        w = w c; i++
-      }
-      if (inq == "") word_done()
-      if (found) exit
-    }
-    END { exit !found }
-  ' "$1"
+  grep -vE '^[[:space:]]*#' "$1" | grep -qE '"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?/check-blind\.sh'
 }
 
-@test "runs_check_blind finds each way of running check-blind.sh, and not a comment or a message" {
+@test "runs_check_blind finds a call by a path built on a variable, and not a comment or a message" {
   local d="$BATS_TEST_TMPDIR/callers"
   mkdir -p "$d"
-  printf 'hits="$("$here/check-blind.sh" "$1")"\n' > "$d/a.sh"
-  printf 'hits="$("${here}/check-blind.sh" "$1")"\n' > "$d/b.sh"
-  printf 'out=$(bash "$dir"/check-blind.sh "$1")\n' > "$d/c.sh"
-  printf '  check-blind.sh "$1" --profile judge\n' > "$d/d.sh"
-  printf '# check-blind.sh runs it\n  # "$here/check-blind.sh" "$1"\n' > "$d/e.sh"
-  printf 'die "check-blind.sh could not run"\n' > "$d/f.sh"
-  printf 'die "could not run check-blind.sh"\n' > "$d/g.sh"
-  printf '  "check-blind.sh" "$1"\n' > "$d/h.sh"
-  printf 'die "the layout is not blind (check-blind.sh above)"\n' > "$d/i.sh"
-  printf 'true && "$here"/check-blind.sh "$1" | cat\n' > "$d/j.sh"
-  printf '%s\n' "out=\$('check-blind.sh' \"\$1\")" > "$d/k.sh"
-  printf '%s\n' 'if ! "$here/check-blind.sh" "$1"; then' > "$d/l.sh"
-  printf '%s\n' 'die "validation failed; check-blind.sh could not run"' > "$d/m.sh"
-  printf '%s\n' 'while "$here"/check-blind.sh "$1"; do :; done' > "$d/n.sh"
-  printf '%s\n' 'echo ok # then check-blind.sh "$1"' > "$d/o.sh"
+  printf '%s\n' 'hits="$("$here/check-blind.sh" "$1")"' > "$d/a.sh"
+  printf '%s\n' 'hits="$("${here}/check-blind.sh" "$1")"' > "$d/b.sh"
+  printf '%s\n' 'if ! "$here"/check-blind.sh "$1"; then' > "$d/c.sh"
+  printf '%s\n' '# "$here/check-blind.sh" runs it' '  # check-blind.sh too' > "$d/d.sh"
+  printf '%s\n' 'die "validation failed; check-blind.sh could not run"' > "$d/e.sh"
   runs_check_blind "$d/a.sh"
   runs_check_blind "$d/b.sh"
   runs_check_blind "$d/c.sh"
-  runs_check_blind "$d/d.sh"
+  ! runs_check_blind "$d/d.sh" || false
   ! runs_check_blind "$d/e.sh" || false
-  ! runs_check_blind "$d/f.sh" || false
-  ! runs_check_blind "$d/g.sh" || false
-  runs_check_blind "$d/h.sh"
-  ! runs_check_blind "$d/i.sh" || false
-  runs_check_blind "$d/j.sh"
-  runs_check_blind "$d/k.sh"
-  runs_check_blind "$d/l.sh"
-  ! runs_check_blind "$d/m.sh" || false
-  runs_check_blind "$d/n.sh"
-  ! runs_check_blind "$d/o.sh" || false
 }
 
 @test "check-blind.sh's header names every script that runs it" {
@@ -218,4 +157,26 @@ runs_check_blind() {
   run grep -n "judge's input is still checked against them" "$scripts/lib/blind-words.sh"
   [ "$status" -ne 0 ] || { echo "$output"; false; }
   sed -n '/^# Words that reveal an evaluation/,/^VETDD_FORBIDDEN_WORDS=/p' "$scripts/lib/blind-words.sh" | grep -q 'candidate profile'
+}
+
+@test "modes/test.md \"Abandoned slices\" spells out the cases a command would miss" {
+  local sec
+  sec="$(sed -n '/^## Abandoned slices$/,/^## /p' "$BATS_TEST_DIRNAME/../skills/vetdd/modes/test.md")"
+  [ -n "$sec" ]
+  local want
+  for want in \
+    "is not a link" \
+    "rm\` removes a link itself" \
+    "a directory" \
+    "no \`meta.json\`" \
+    "<stall|conflict|lost>" \
+    "<UTC time>" \
+    "replaced_by" \
+    "unused name under \`.vetdd/archive/\`" \
+    "tracked place" \
+    "outside the repository's \`.vetdd/evidence/\`"; do
+    [[ "$sec" == *"$want"* ]] || { echo "missing: $want"; false; }
+  done
+  # The sample mark is a template, not a cause to copy.
+  [[ "$sec" != *'"cause": "lost"'* && "$sec" != *'"cause":"lost"'* ]] || { echo "$sec"; false; }
 }

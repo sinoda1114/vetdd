@@ -144,7 +144,7 @@ for s in "${slices[@]}"; do
   [ -f "$root/.vetdd/evidence/$s/meta.json" ] && [ ! -L "$root/.vetdd/evidence/$s/meta.json" ] \
     || die "no evidence for slice $s"
   ! vetdd_abandoned "$root" "$s" \
-    || die "slice $s is abandoned (.vetdd/evidence/$s/abandoned): it is not delivered, so leave it out of the layout; an older vetdd wrote that mark, and nothing writes it now, so remove the mark if the slice is delivered after all"
+    || die "slice $s has an abandoned mark (.vetdd/evidence/$s/abandoned), so it is not delivered: leave it out of the layout; see modes/test.md, \"Abandoned slices\""
 done
 
 # Where --out really is: the deepest existing ancestor resolved physically, the rest as written.

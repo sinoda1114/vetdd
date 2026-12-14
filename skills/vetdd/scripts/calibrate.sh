@@ -70,7 +70,7 @@ top="$(cd "$top" && pwd -P)"
 # evidence.sh refuses an abandoned slice (lib/common.sh) with exit 2: refused here, before anything
 # is parked. restore still runs, so an interrupted calibration can always be put back.
 [ "$cmd" = restore ] || ! vetdd_abandoned "$top" "$slice" \
-  || die "slice $slice is abandoned (.vetdd/evidence/$slice/abandoned): an older vetdd wrote that mark, and nothing writes it now; record its redesign under a new slice id, or remove the mark to record more runs of it (the slice is then checked under every rule again; modes/test.md, \"Abandoned slices\")"
+  || die "slice $slice has an abandoned mark (.vetdd/evidence/$slice/abandoned), so it is not calibrated; see modes/test.md, \"Abandoned slices\""
 gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" && [ -n "$gitdir" ] || die "cannot locate the git dir"
 state="$gitdir/vetdd-calib/$slice"
 # The restore command (recovery after an interruption) keeps any content it replaces here.
