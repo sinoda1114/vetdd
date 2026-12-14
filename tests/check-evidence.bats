@@ -1066,11 +1066,13 @@ slip_slice() {
   [[ "$output" == "s1: FAIL (abandoned: "* ]] || { echo "$output"; false; }
   [[ "$output" == *"older vetdd"* ]] || { echo "$output"; false; }
   # Removing the mark alone would put the slice back under the rules: the advice keeps it given up.
-  [[ "$output" == *"restore the mark from a backup"*"out of .vetdd/evidence/"* ]] || { echo "$output"; false; }
+  # First: rewrite the mark in its form; then: move the slice to .vetdd/archive/, outside the tree hash.
+  [[ "$output" == *"rewrite the mark in that form"*'{"cause":"lost","recorded_at":"'*"move .vetdd/evidence/s1 to .vetdd/archive/s1"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"no longer checked"*"rule 11"* ]] || { echo "$output"; false; }
   [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
 }
 
-@test "a given-up slice with a malformed mark: removing the mark alone fails it, moving its directory out passes" {
+@test "a given-up slice with a malformed mark: removing the mark alone fails it; a mended mark or a move to .vetdd/archive/ keeps it given up" {
   record_good_slice s2
   printf '0\n' > value.txt
   ev s1 before -- sh test.sh
@@ -1084,8 +1086,22 @@ slip_slice() {
   run check
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"s1: FAIL (5: no after or integrated run)"* ]] || { echo "$output"; false; }
-  # Moving the slice's directory out of .vetdd/evidence/, as the advice says: the check passes.
-  mv .vetdd/evidence/s1 "$BATS_TEST_TMPDIR/s1-given-up"
+  # The first advice: the mark rewritten in its form keeps the slice given up, and s2 stays OK.
+  printf '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  run check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"s1: ABANDONED (lost)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"s2: OK"* ]] || { echo "$output"; false; }
+  # A move into the working tree (archive/) changes the tree s2 was recorded on: s2 fails rule 5.
+  mkdir -p archive
+  mv .vetdd/evidence/s1 archive/s1
+  run check
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"s2: FAIL (5: "* ]] || { echo "$output"; false; }
+  # The second advice: .vetdd/archive/ is outside the tree hash, so s2 stays OK and s1 is not checked.
+  mkdir -p .vetdd/archive
+  mv archive/s1 .vetdd/archive/s1
+  rmdir archive
   run check
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$output" = "s2: OK" ] || { echo "$output"; false; }
@@ -1097,6 +1113,6 @@ slip_slice() {
   run check s1
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"no meta.json for this slice"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"out of .vetdd/evidence/"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"move .vetdd/evidence/s1 to .vetdd/archive/s1"*"no longer checked"* ]] || { echo "$output"; false; }
   [[ "$output" != *worktree.sh* ]] || { echo "$output"; false; }
 }

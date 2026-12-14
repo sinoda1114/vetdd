@@ -98,7 +98,7 @@ sum_of_text() { printf "$1" > "$BATS_TEST_TMPDIR/text.sum"; sha256_of "$BATS_TES
   run an s2 --kind undefined-imports --not-applicable --reason-file "$(note_text r.txt r)"
   [ "$status" -eq 0 ]
   [ ! -L "$(lock_of s2)" ]
-  # Nothing of the lock is under .vetdd/: worktree.sh never carries it, the judge never gets it.
+  # Nothing of the lock is under .vetdd/: the removed worktree.sh never carried it, the judge never gets it.
   [ -z "$(find .vetdd -name 'vetdd-lock*' -o -name '*.lock' | head -1)" ]
 }
 

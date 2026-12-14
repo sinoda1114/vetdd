@@ -113,12 +113,35 @@ VERIFY="$BATS_TEST_DIRNAME/../skills/vetdd/modes/verify.md"
   [ "$found" -eq 1 ]
 }
 
+# runs_check_blind <file>: true when a line that is not a comment runs check-blind.sh (by a path,
+# "$here/check-blind.sh" or "${dir}/check-blind.sh", or by its bare name as a command).
+runs_check_blind() {
+  grep -vE '^[[:space:]]*#' "$1" | grep -qE '(/|^|[[:space:];&|(])check-blind\.sh([[:space:]"'"'"')]|$)'
+}
+
+@test "runs_check_blind finds each way of running check-blind.sh, and not a comment or a message" {
+  local d="$BATS_TEST_TMPDIR/callers"
+  mkdir -p "$d"
+  printf 'hits="$("$here/check-blind.sh" "$1")"\n' > "$d/a.sh"
+  printf 'hits="$("${here}/check-blind.sh" "$1")"\n' > "$d/b.sh"
+  printf 'out=$(bash "$dir"/check-blind.sh "$1")\n' > "$d/c.sh"
+  printf '  check-blind.sh "$1" --profile judge\n' > "$d/d.sh"
+  printf '# check-blind.sh runs it\n  # "$here/check-blind.sh" "$1"\n' > "$d/e.sh"
+  printf 'die "check-blind.sh could not run"\n' > "$d/f.sh"
+  runs_check_blind "$d/a.sh"
+  runs_check_blind "$d/b.sh"
+  runs_check_blind "$d/c.sh"
+  runs_check_blind "$d/d.sh"
+  ! runs_check_blind "$d/e.sh" || false
+  ! runs_check_blind "$d/f.sh" || false
+}
+
 @test "check-blind.sh's header names every script that runs it" {
   local scripts="$BATS_TEST_DIRNAME/../skills/vetdd/scripts" f name
-  for f in "$scripts"/*.sh; do
+  for f in "$scripts"/*.sh "$scripts"/lib/*.sh; do
     name="${f##*/}"
     [ "$name" != check-blind.sh ] || continue
-    grep -q '"\$here/check-blind.sh"' "$f" || continue
+    runs_check_blind "$f" || continue
     head -3 "$scripts/check-blind.sh" | grep -q "$name" || { echo "check-blind.sh's header does not name $name"; false; }
   done
 }
