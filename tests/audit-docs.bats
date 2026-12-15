@@ -159,6 +159,33 @@ runs_check_blind() {
   sed -n '/^# Words that reveal an evaluation/,/^VETDD_FORBIDDEN_WORDS=/p' "$scripts/lib/blind-words.sh" | grep -q 'candidate profile'
 }
 
+@test "modes/test.md \"Abandoned slices\": the jq check of a new mark agrees with what check-evidence.sh accepts" {
+  local sec expr t want got
+  sec="$(sed -n '/^## Abandoned slices$/,/^## /p' "$BATS_TEST_DIRNAME/../skills/vetdd/modes/test.md")"
+  # The check as written: jq -e -s --arg slice <slice> '<expression>' "$t"
+  expr="$(printf '%s\n' "$sec" | sed -n "s/.*\`jq -e -s --arg slice <slice> '\\(.*\\)' \"\\\$t\"\`.*/\\1/p" | head -1)"
+  [ -n "$expr" ] || { echo "no jq -e -s --arg slice <slice> check in the section"; false; }
+  . "$SCRIPTS/lib/common.sh"
+  t="$BATS_TEST_TMPDIR/mark"
+  for m in \
+    '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}' \
+    '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z","replaced_by":"s2"}' \
+    '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z","replaced_by":"s1"}' \
+    '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z","replaced_by":null}' \
+    '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z","replaced_by":7}' \
+    '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z","replaced_by":"-x"}' \
+    '{"cause":"gone","recorded_at":"2026-12-01T00:00:00Z"}' \
+    '{"cause":"lost","recorded_at":"2026-12-01T00:00:00+00:00"}' \
+    '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z","extra":1}' \
+    '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"} {"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}' \
+    '[]'; do
+    printf '%s\n' "$m" > "$t"
+    if jq -e -s --arg slice s1 "$VETDD_ABANDONED_JQ" "$t" >/dev/null 2>&1; then want=ok; else want=no; fi
+    if jq -e -s --arg slice s1 "$expr" "$t" >/dev/null 2>&1; then got=ok; else got=no; fi
+    [ "$want" = "$got" ] || { echo "mark $m: check-evidence.sh $want, modes/test.md $got"; false; }
+  done
+}
+
 @test "modes/test.md \"Abandoned slices\" spells out the cases a command would miss" {
   local sec
   sec="$(sed -n '/^## Abandoned slices$/,/^## /p' "$BATS_TEST_DIRNAME/../skills/vetdd/modes/test.md")"
@@ -182,7 +209,7 @@ runs_check_blind() {
     "leave its id out" \
     "an id named on the command line is checked" \
     "mktemp .vetdd/<slice>.abandoned.XXXXXX" \
-    "jq -e -s 'length == 1" \
+    "jq -e -s --arg slice <slice> 'length == 1" \
     "[ -d <mark> ]" \
     "\`rm\` the link first" \
     "the old mark stays until then" \

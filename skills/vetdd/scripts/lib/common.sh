@@ -137,8 +137,12 @@ vetdd_stryker_mutates() { printf '%s' "$1" | LC_ALL=C grep -Eq -- "$VETDD_STRYKE
 # a mark already there is still read:
 # {"cause": "stall"|"conflict"|"lost", "replaced_by": "<slice id>" (optional), "recorded_at": "<UTC Z>"}.
 # vetdd_abandoned <root> <slice>: true when anything is at that name (a link or a malformed mark too),
-# so a script that refuses an abandoned slice never runs on one.
-vetdd_abandoned() { [ -e "$1/.vetdd/evidence/$2/abandoned" ] || [ -L "$1/.vetdd/evidence/$2/abandoned" ]; }
+# or when the slice directory cannot be entered (its mark cannot be seen), so a script that refuses an
+# abandoned slice never runs on one.
+vetdd_abandoned() {
+  [ -e "$1/.vetdd/evidence/$2/abandoned" ] || [ -L "$1/.vetdd/evidence/$2/abandoned" ] \
+    || { [ -d "$1/.vetdd/evidence/$2" ] && [ ! -x "$1/.vetdd/evidence/$2" ]; }
+}
 
 # VETDD_ABANDONED_JQ: over the mark slurped (jq -s) with --arg slice, "<cause>" or "<cause>, replaced by
 # <id>" when it is exactly what worktree.sh abandon wrote, else an error.

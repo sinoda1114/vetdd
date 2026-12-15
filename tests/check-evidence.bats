@@ -1165,6 +1165,18 @@ no_command() {
   [[ "$output" == "s1: FAIL (schema: no meta.json"* ]] || { echo "$output"; false; }
 }
 
+@test "a slice directory that cannot be entered gets the diagnosis of its own, with no command" {
+  [ "$(id -u)" -ne 0 ] || skip "root enters any directory"
+  record_good_slice s1
+  printf '{"cause":"lost","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
+  chmod 000 .vetdd/evidence/s1
+  run check s1
+  chmod 755 .vetdd/evidence/s1
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  has_line 's1: FAIL (abandoned: .vetdd/evidence/s1 cannot be entered, so its mark is not read; check it by hand, see modes/test.md, "Abandoned slices")'
+  no_command
+}
+
 @test "a slice with an abandoned mark but no evidence fails with a short headline and no command" {
   mkdir -p .vetdd/evidence/s1
   printf '{"cause":"stall","recorded_at":"2026-12-01T00:00:00Z"}\n' > .vetdd/evidence/s1/abandoned
